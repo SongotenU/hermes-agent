@@ -14,42 +14,34 @@ this file in review — a new surface that lands without its row is a docs bug.
 | command | /approvals | Configuration | Show or set the persistent dangerous-command approval mode | all surfaces |
 | command | /approve | Session | Approve a pending dangerous command | gateway-only |
 | command | /autoprune | Configuration | Turn automatic pruning of old sessions on or off | all surfaces |
-| command | /battery | Configuration | Toggle a color-coded battery indicator in the status bar | cli-only |
+| command | /backup | Session | State snapshots and shareable profile archives (snapshot, export, import) | cli-only |
 | command | /bg | Session | Run a prompt in a separate background session | all surfaces |
+| command | /billing | Info | Your Nous balance and plan; `topup` adds credits, `upgrade` changes your plan | all surfaces |
 | command | /blueprint | Tools & Skills | Set up an automation from a blueprint template | all surfaces |
 | command | /branch | Session | Branch the current session (new thread on Discord/Telegram/Slack/Matrix; --here stays here) | all surfaces |
-| command | /browser | Tools & Skills | Connect browser tools to your live Chromium-family browser via CDP, or switch to Browser Use mode | cli-only |
+| command | /browser | Tools & Skills | Connect browser tools to your live Chromium-family browser via CDP | cli-only |
 | command | /btw | Session | Ask a side question about the current conversation without interrupting it | all surfaces |
 | command | /bundles | Tools & Skills | List skill bundles (aliases /<name> for multiple skills) | all surfaces |
 | command | /busy | Configuration | Control how messages behave while Hermes is working | all surfaces |
 | command | /clear | Session | Clear screen and start a new session | cli-only |
-| command | /codex-runtime | Configuration | Toggle codex app-server runtime for OpenAI/Codex models | all surfaces |
-| command | /commands | Info | Browse all commands and skills (paginated) | gateway-only |
 | command | /compress | Session | Compress conversation context (add 'here [N]' to keep recent N turns; --preview shows what would happen) | all surfaces |
 | command | /config | Configuration | Show current configuration | cli-only |
 | command | /context | Session | Show detailed context window view with usage gauge, category breakdown, compression stats, and throughput | all surfaces |
 | command | /copy | Info | Copy the last assistant response to clipboard | cli-only |
 | command | /cron | Tools & Skills | Manage scheduled tasks | cli-only |
 | command | /curator | Tools & Skills | Background skill maintenance (status, run, pin, archive, list-archived) | all surfaces |
-| command | /debug | Info | Upload debug report (system info + logs) and get shareable links | all surfaces |
+| command | /debug | Info | Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links | all surfaces |
 | command | /deny | Session | Deny a pending dangerous command (optionally with a reason) | gateway-only |
 | command | /diff | Info | Show git changes in the working directory | all surfaces |
-| command | /discard | Session | Drop a turn lost when Hermes restarted so this chat's queue runs again | gateway-only |
-| command | /egress | Session | Show Docker egress proxy status | all surfaces |
-| command | /export | Configuration | Export a profile (config, skills, theme) to a shareable archive | cli-only |
+| command | /discard | Session | Drop a turn lost when Hermes restarted so this chat's queue runs again | all surfaces |
 | command | /fast | Configuration | Fast mode — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast) | all surfaces |
-| command | /focus | Configuration | Toggle focus view — show only your prompt and the final response | cli-only |
 | command | /footer | Configuration | Toggle gateway runtime-metadata footer on final replies | all surfaces |
 | command | /forget-approvals | Configuration | Revoke this session's grants and the persisted approval allowlist | all surfaces |
 | command | /goal | Session | Set a standing goal Hermes works on across turns until achieved | all surfaces |
 | command | /handoff | Session | Hand off this session to a messaging platform (Telegram, Discord, etc.) | cli-only |
-| command | /hatch | Tools & Skills | Generate a new petdex pet from a description | cli-only |
-| command | /heartbeat | Session | Set a recurring prompt that re-enters this session when idle | all surfaces |
 | command | /help | Info | Show available commands (/help skills lists skill commands, /help <text> filters) | all surfaces |
 | command | /history | Session | Show conversation history | cli-only |
 | command | /image | Info | Attach a local image file for your next prompt | cli-only |
-| command | /import | Configuration | Import a shared profile archive as a new profile | cli-only |
-| command | /indicator | Configuration | Pick the TUI busy-indicator style | cli-only |
 | command | /init | Tools & Skills | Generate or update AGENTS.md project instructions from a repo scan | all surfaces |
 | command | /insights | Info | Show usage insights and analytics | all surfaces |
 | command | /journey | Session | Open the learning journey timeline | cli-only |
@@ -60,15 +52,15 @@ this file in review — a new surface that lands without its row is a docs bug.
 | command | /memory | Tools & Skills | Review pending memory writes / toggle the approval gate | all surfaces |
 | command | /moa | Session | Run one prompt through the default Mixture of Agents preset, then restore your model | all surfaces |
 | command | /model | Configuration | Switch model (session-scoped; --global to persist) | all surfaces |
+| command | /mute | Session | Silence this chat (no replies) until you send /mute again | gateway-only |
 | command | /new | Session | Start a new session (fresh session ID + history) | all surfaces |
 | command | /palette | Info | Open the fuzzy command palette (also Ctrl+P) | cli-only |
 | command | /paste | Info | Attach clipboard image from your clipboard | cli-only |
-| command | /pause | Session | Pause new work globally (emergency stop); '/pause off' resumes | gateway-only |
+| command | /pause | Session | Pause new work globally (emergency stop); '/pause off' resumes | all surfaces |
 | command | /personality | Configuration | Set a predefined personality | all surfaces |
 | command | /pet | Tools & Skills | Toggle or adopt a petdex mascot (/pet, /pet list, /pet <slug>) | cli-only |
 | command | /plan | Session | Write a markdown implementation plan to .hermes/plans/ without executing anything | all surfaces |
-| command | /platform | Info | Pause, resume, or list a failing gateway platform | gateway-only |
-| command | /platforms | Info | Show gateway/messaging platform status | cli-only |
+| command | /platforms | Info | Show messaging platform status; pause or resume a failing platform's reconnects | all surfaces |
 | command | /plugins | Tools & Skills | List installed plugins and their status | cli-only |
 | command | /profile | Info | Show active profile name and home directory | all surfaces |
 | command | /prompt | Session | Compose your next prompt in $EDITOR (markdown), then send it | cli-only |
@@ -77,34 +69,28 @@ this file in review — a new surface that lands without its row is a docs bug.
 | command | /reasoning | Configuration | Manage reasoning effort and display | all surfaces |
 | command | /redraw | Session | Force a full UI repaint (recovers from terminal drift) | cli-only |
 | command | /refine | Session | Review this conversation now and save lessons to memory/skills | all surfaces |
-| command | /reload | Tools & Skills | Reload .env variables into the running session | cli-only |
-| command | /reload-mcp | Tools & Skills | Reload MCP servers from config | all surfaces |
-| command | /reload-skills | Tools & Skills | Re-scan ~/.hermes/skills/ for newly installed or removed skills | all surfaces |
+| command | /reload | Tools & Skills | Reload .env (terminal), MCP servers (mcp) or the skills list (skills) | all surfaces |
 | command | /restart | Session | Gracefully restart the gateway after draining active runs | gateway-only |
-| command | /resume | Session | Resume a previously-named session | all surfaces |
+| command | /resume | Session | Browse previous sessions or resume one | all surfaces |
 | command | /retry | Session | Retry the last message (resend to agent) | all surfaces |
 | command | /review | Session | Spawn an independent subagent to review the work just discussed (PR, code, docs) | all surfaces |
+| command | /rewind | Session | Rewind to an earlier prompt to edit & resend it, or fork from there (Esc Esc) | cli-only |
 | command | /rollback | Session | List or restore filesystem checkpoints (restores keep your hand-edits; --all overrides) | all surfaces |
 | command | /save | Session | Export the current conversation (bare /save shows usage) | all surfaces |
-| command | /sessions | Session | Browse and resume previous sessions | all surfaces |
 | command | /sethome | Session | Set this chat as the home channel | gateway-only |
 | command | /skills | Tools & Skills | Search, install, inspect, or manage skills | cli-only, gate:skills.write_approval |
 | command | /skin | Configuration | Show or change the display skin/theme | cli-only |
-| command | /snapshot | Session | Create or restore state snapshots of Hermes config/state | cli-only |
 | command | /start | Session | Acknowledge platform start pings without a reply | gateway-only |
 | command | /status | Session | Show session, model, token, and context info | all surfaces |
 | command | /statusbar | Configuration | Toggle the context/model status bar | cli-only |
 | command | /steer | Session | Inject a message after the next tool call without interrupting | all surfaces |
-| command | /stop | Session | Kill all running background processes | all surfaces |
-| command | /subgoal | Session | Add or manage extra criteria on the active goal | all surfaces |
-| command | /subscription | Info | View your Nous plan and change it in the browser | cli-only |
+| command | /stop | Session | Interrupt the running turn and stop this session's background subagents and processes | all surfaces |
 | command | /suggestions | Tools & Skills | Review suggested automations (accept/dismiss) | all surfaces |
 | command | /timestamps | Configuration | Toggle [HH:MM] timestamps on messages and /history | cli-only |
 | command | /title | Session | Set a title for the current session | all surfaces |
 | command | /tools | Tools & Skills | Manage tools: /tools [list\|disable\|enable] [name...] | cli-only |
 | command | /toolsets | Tools & Skills | List available toolsets | cli-only |
 | command | /topic | Session | Enable or inspect Telegram DM topic sessions | gateway-only |
-| command | /topup | Info | Show your Nous balance and manage billing on the portal | all surfaces |
 | command | /undo | Session | Back up N user turns and re-prompt (default 1) | all surfaces |
 | command | /update | Info | Update Hermes Agent to the latest version | all surfaces |
 | command | /usage | Info | Show token usage and rate limits; `reset` redeems a banked Codex limit reset | all surfaces |
@@ -121,20 +107,10 @@ this file in review — a new surface that lands without its row is a docs bug.
 | kind | name | toolset | flags | notes |
 |---|---|---|---|---|
 | tool | annotate_preview | desktop_ui | - |  |
-| tool | browser_back | browser | - |  |
 | tool | browser_cdp | browser-cdp | - |  |
-| tool | browser_click | browser | - |  |
-| tool | browser_console | browser | - |  |
 | tool | browser_dialog | browser-cdp | - |  |
 | tool | browser_exec | browser-use | - |  |
-| tool | browser_get_images | browser | - |  |
-| tool | browser_navigate | browser | - |  |
-| tool | browser_press | browser | - |  |
-| tool | browser_scroll | browser | - |  |
-| tool | browser_snapshot | browser | - |  |
-| tool | browser_type | browser | - |  |
 | tool | browser_vault | browser | - |  |
-| tool | browser_vision | browser | - |  |
 | tool | clarify | clarify | - |  |
 | tool | close_terminal | desktop_ui | - |  |
 | tool | computer_use | computer_use | - |  |
@@ -146,11 +122,6 @@ this file in review — a new surface that lands without its row is a docs bug.
 | tool | discord_admin | discord_admin | needs:DISCORD_BOT_TOKEN |  |
 | tool | drive_preview | desktop_ui | - |  |
 | tool | execute_code | code_execution | - |  |
-| tool | feishu_doc_read | feishu_doc | - |  |
-| tool | feishu_drive_add_comment | feishu_drive | - |  |
-| tool | feishu_drive_list_comment_replies | feishu_drive | - |  |
-| tool | feishu_drive_list_comments | feishu_drive | - |  |
-| tool | feishu_drive_reply_comment | feishu_drive | - |  |
 | tool | focus_pane | desktop_ui | - |  |
 | tool | gui_tour | desktop_ui | - |  |
 | tool | image_generate | image_gen | - |  |
@@ -198,10 +169,5 @@ this file in review — a new surface that lands without its row is a docs bug.
 | tool | x_search | x_search | needs:XAI_API_KEY |  |
 | tool | xai_video_edit | video_gen | - |  |
 | tool | xai_video_extend | video_gen | - |  |
-| tool | yb_query_group_info | hermes-yuanbao | - |  |
-| tool | yb_query_group_members | hermes-yuanbao | - |  |
-| tool | yb_search_sticker | hermes-yuanbao | - |  |
-| tool | yb_send_dm | hermes-yuanbao | - |  |
-| tool | yb_send_sticker | hermes-yuanbao | - |  |
 
-Totals: 105 commands, 83 tools.
+Totals: 91 commands, 63 tools.
