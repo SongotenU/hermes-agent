@@ -5,9 +5,11 @@ unattended predicates, and the ``approvals.*`` config readers used by every
 gate in :mod:`approval.gate`.
 """
 
+import contextlib
 import contextvars
 import logging
 import os
+from typing import Optional
 from agent.i18n import t
 from hermes_cli.config import cfg_get
 from utils import env_var_enabled, is_truthy_value
@@ -63,14 +65,25 @@ def _fire_approval_hook(hook_name: str, **kwargs) -> None:
     except Exception:
         return  # plugin system unavailable (bare tool-only imports, minimal tests)
     try:
-        kwargs.setdefault("turn_id", _approval_turn_id.get())
-        kwargs.setdefault("tool_call_id", _approval_tool_call_id.get())
-        if _approval_session_id.get():
-            kwargs.setdefault("session_id", _approval_session_id.get())
+        obs = get_observability_context()
+        kwargs.setdefault("turn_id", obs["turn_id"])
+        kwargs.setdefault("tool_call_id", obs["tool_call_id"])
+        if obs["session_id"]:
+            kwargs.setdefault("session_id", obs["session_id"])
         invoke_hook(hook_name, **kwargs)
     except Exception as exc:
         # invoke_hook() swallows per-callback errors; this is the dispatch layer itself failing.
         logger.debug("Approval hook %s dispatch failed: %s", hook_name, exc)
+
+
+def get_observability_context() -> dict:
+    """Correlation ids currently bound for approval hooks/audit:
+    ``{"session_id", "turn_id", "tool_call_id"}`` (empty strings when unbound)."""
+    return {
+        "session_id": _approval_session_id.get() or "",
+        "turn_id": _approval_turn_id.get() or "",
+        "tool_call_id": _approval_tool_call_id.get() or "",
+    }
 
 
 def gateway_approval_surface() -> str:
@@ -146,6 +159,50 @@ def get_current_session_key(default: str = "default") -> str:
         return session_key
     from gateway.session_context import get_session_env
     return get_session_env("HERMES_SESSION_KEY", default)
+
+
+# Subagent attribution: a delegation worker binds a label for the whole child run, so every approval
+# its tools raise can say WHO is asking ("[subagent: <goal>]") in the parent's conversation. Empty
+# outside a delegated child — a session's own approvals are never labelled.
+_approval_origin: contextvars.ContextVar[str] = _ctx("approval_origin", "")
+
+
+def get_approval_origin() -> str:
+    """Label of the agent asking ("subagent: <goal snippet>"), or "" for the session's own turn."""
+    return _approval_origin.get()
+
+
+@contextlib.contextmanager
+def approval_origin(label: str):
+    """Bind the approval-origin label for the current context (delegation child runs)."""
+    token = _approval_origin.set(str(label or "").strip())
+    try:
+        yield
+    finally:
+        _approval_origin.reset(token)
+
+
+_SUBAGENT_APPROVAL_MODES = frozenset({"inherit", "deny", "approve"})
+
+
+def subagent_approval_policy() -> str:
+    """``delegation.subagent_approval``: "" (inherit = per-surface default), "deny", or "approve".
+
+    Read at call time (a config edit applies without restart). An unknown value warns and inherits,
+    so a typo can never silently auto-approve a subagent."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        raw = cfg_get(load_config_readonly(), "delegation", "subagent_approval", default="")
+    except Exception:
+        logger.warning("Could not read delegation.subagent_approval; inheriting the per-surface default", exc_info=True)
+        return ""
+    val = str(raw or "").strip().lower()
+    if val in ("", "inherit"):
+        return ""
+    if val in _SUBAGENT_APPROVAL_MODES:
+        return val
+    logger.warning("delegation.subagent_approval=%r is not one of inherit/deny/approve; using inherit", raw)
+    return ""
 
 
 def _session_env(name: str) -> str:
@@ -304,8 +361,54 @@ def _get_approval_config() -> dict:
         return {}
 
 
+# Approval-mode ladder, most relaxed → most restrictive. ``off`` auto-approves, ``smart`` lets the
+# guardian model decide, ``manual`` asks the human. Ported from T3 Code's permission modes capped by
+# managed policy (pin 6577c6b61851): the LADDER lives here so the clamp is one function.
+_APPROVAL_MODE_LADDER = ("off", "smart", "manual")
+
+
+def _managed_approvals_cap() -> Optional[str]:
+    """``approvals.max_mode`` from the MANAGED scope only: the most relaxed mode anyone may use.
+
+    Read from the managed layer, never the user's config — a cap the subject can edit is not a cap.
+    ``None`` when unset or when no managed scope exists (both mean: no cap, today's behaviour).
+    An unrecognized value caps at ``manual`` (fail-closed: a typo can never unlock).
+    """
+    try:
+        from hermes_cli.managed_scope import load_managed_config
+        raw = cfg_get(load_managed_config(), "approvals", "max_mode", default="")
+    except Exception:
+        logger.warning("Could not read the managed approvals.max_mode; leaving approvals uncapped", exc_info=True)
+        return None
+    val = str(raw or "").strip().lower()
+    if not val:
+        return None
+    if val in _APPROVAL_MODE_LADDER:
+        return val
+    logger.warning("Managed approvals.max_mode=%r is not one of off/smart/manual; capping at manual", raw)
+    return "manual"
+
+
+def _clamp_approval_mode(mode: str) -> str:
+    """Return *mode* unless the managed cap allows less: the effective mode is the stricter of the two."""
+    cap = _managed_approvals_cap()
+    if cap is None:
+        return mode
+    clamped = _APPROVAL_MODE_LADDER[max(_APPROVAL_MODE_LADDER.index(mode), _APPROVAL_MODE_LADDER.index(cap))]
+    if clamped != mode:
+        logger.info("approvals.max_mode=%s from the managed policy overrides the configured mode %s", cap, mode)
+    return clamped
+
+
+def session_yolo_allowed() -> bool:
+    """YOLO bypasses every approval, so it is more relaxed than ``off``: a managed cap of anything
+    but ``off`` forbids it. No cap → allowed (today's behaviour)."""
+    return _managed_approvals_cap() in (None, "off")
+
+
 def _get_approval_mode() -> str:
-    """Return 'manual', 'smart', or 'off' (a hosted-room policy overrides config).
+    """Return 'manual', 'smart', or 'off' (a hosted-room policy overrides config; a managed
+    ``approvals.max_mode`` cap clamps the answer to the most restrictive mode it allows).
 
     A subagent routed to another profile runs as that profile, but the room policy was signed for the
     room MEMBER's profile: under the profile route's own mark the stricter of the two modes governs.
@@ -316,12 +419,14 @@ def _get_approval_mode() -> str:
         from gateway.hosted_room_execution_policy import current_room_execution_policy, profile_routed
         if (room_policy := current_room_execution_policy()) is not None:
             if not profile_routed():
-                return room_policy.approval_mode
+                return _clamp_approval_mode(room_policy.approval_mode)
             mode = room_policy.approval_mode
     except Exception:
         pass
     own = _normalize_approval_mode(_get_approval_config().get("mode", "manual"))
-    return own if mode is None else min(mode, own, key=_VALID_MODES.index)
+    if mode is None:
+        return _clamp_approval_mode(own)
+    return _clamp_approval_mode(min(mode, own, key=_VALID_MODES.index))
 
 
 def _get_approval_timeout() -> int:
