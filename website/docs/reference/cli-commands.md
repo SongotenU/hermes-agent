@@ -760,6 +760,11 @@ Exception messages are never printed: they are free text a transport or plugin c
 failed fetch is also logged to `agent.log` and `errors.log`. When the usage endpoint rejects a stored OAuth
 login with HTTP 401, the command refreshes that same pool entry once and retries before giving up.
 
+The human block ends with the local daily-spend line (`budget.daily_tokens` — see
+[Daily Token Budget](../user-guide/configuration.md#daily-token-budget-spend-meter)); `--json` carries the
+same numbers as a `budget` object (`daily_tokens`, `warn_percent`, `used_tokens`, `cost_usd`, `percent`,
+`over`, `warn`) whenever the local state DB is readable.
+
 `--json` schema (keys are stable; new keys may be added):
 
 ```json
