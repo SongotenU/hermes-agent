@@ -27,6 +27,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
+from agent.conversation_compression_steer import (
+    _compressed_has_busy_steer,
+    _extract_steer_text_from_message,
+)
+
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
@@ -184,10 +189,10 @@ _COMPRESSOR_ATTEMPT_STATE_FIELDS = (
     "_previous_summary", "_summary_has_user_turn", "compression_count", "_last_compression_savings_pct",
     "_ineffective_compression_count", "_anti_thrash_recovery_deadline", "_fallback_compression_streak",
     "_verify_compaction_cleared_threshold", "_last_compression_made_progress", "_summary_failure_cooldown_until",
-    "_cooldown_persist_failed", "_last_summary_error", "_consecutive_timeout_failures", "_consecutive_truncation_failures",
+    "_cooldown_persist_failed", "_last_summary_error", "_consecutive_timeout_failures", "_consecutive_truncation_failures", "_consecutive_degenerate_failures",
     "_last_summary_dropped_count",
     "_last_summary_fallback_used", "_last_compress_aborted", "_last_summary_auth_failure",
-    "_last_summary_network_failure", "_last_summary_empty_content_failure", "_last_summary_truncated_failure",
+    "_last_summary_network_failure", "_last_summary_empty_content_failure", "_last_summary_truncated_failure", "_last_summary_degenerate_failure",
     "_last_summary_overload_failure", "_consecutive_overload_aborts", "_last_summary_overload_degraded",
     "_last_aux_model_failure_error", "_last_aux_model_failure_model", "_last_aux_resolved_model",
     "_summary_model_fallen_back", "summary_model",
@@ -2171,6 +2176,41 @@ def _compressed_has_busy_steer(messages: list) -> bool:
     )
 
 
+def _strip_stale_todo_snapshot(content: Any) -> Any:
+    """Remove a previously merged todo-snapshot block from message content.
+    Snapshots are appended to the trailing user turn, so a surviving header is stale; stripping before
+    re-injection prevents accumulation across boundaries."""
+    from tools.todo_tool import TODO_INJECTION_HEADER
+    if isinstance(content, str):
+        idx = content.find(TODO_INJECTION_HEADER)
+        if idx == -1:
+            return content
+        return content[:idx].rstrip()
+    if isinstance(content, list):
+        cleaned = []
+        for part in content:
+            text = str(part.get("text") or "") if isinstance(part, dict) and part.get("type") == "text" else ""
+            idx = text.find(TODO_INJECTION_HEADER) if text else -1
+            if idx == -1:
+                cleaned.append(part)
+            elif stripped := text[:idx].rstrip():
+                cleaned.append({**part, "text": stripped})
+        return cleaned
+    return content
+
+
+def _todo_snapshot_is_only_content(content: Any, stripped: Any) -> bool:
+    """Return whether stripping the snapshot leaves no structured content.
+    Text snapshots trail a string; structured ones occupy their own text part, so only an empty remainder
+    proves the row was scaffolding alone. Text extraction is deliberately not used: image, audio and other
+    non-text parts must survive."""
+    if isinstance(content, str) and isinstance(stripped, str):
+        return not stripped.strip()
+    if isinstance(content, list) and isinstance(stripped, list):
+        return not stripped
+    return False
+
+
 def _replace_message_content(message: dict, content: Any) -> None:
     """Rewrite message content without allowing an old API sidecar to replay."""
     from session_rules.turns import drop_stale_api_content
@@ -2917,7 +2957,9 @@ def _run_summary_dispatch(
 
 
 def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
-    """Strip stale todo snapshots from ``compressed`` and fold the live one in (in place)."""
+    """Strip stale todo snapshots from ``compressed`` and fold the live one in; also refreshes the live-work reminder (in place)."""
+    from agent.post_compact_state import fold_active_state_reminder
+    fold_active_state_reminder(agent, compressed)
     todo_snapshot = agent._todo_store.format_for_injection()
     # Non-empty store (even all done) is authoritative: drop the old snapshot. A
     # truly empty store may be un-rehydrated post-compaction: keep the snapshot.
@@ -4105,10 +4147,8 @@ def compress_context(
                 )
                 return messages, _existing_sp
         _warn_summary_or_aux_fallback(agent)
-        # A just-delivered reply the engine folded away must stay live or the
-        # next render drops it from the surface (#118900). It runs FIRST: the
-        # todo fold rewrites the trailing user row, and both later passes place themselves around the tail, so the
-        # reply has to be back in its chronological slot before they look.
+        # A just-delivered reply the engine folded away must stay live (#118900); it runs
+        # FIRST — later folds rewrite the tail, so reinsert before they look.
         from agent.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
 
         # `/compress here N` hands only the HEAD in as `messages` and carries the kept tail

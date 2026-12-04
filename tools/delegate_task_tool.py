@@ -194,6 +194,27 @@ DELEGATE_TASK_SCHEMA = {
                 enum=["spawn", "list", "steer", "stop", "continue"], default="spawn",
             ),
             "subagent_id": _p("string", "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list')."),
+            "resume": {
+                "type": "string",
+                "description": (
+                    "Resume a previously completed subagent by its subagent_id. "
+                    "The child inherits the prior session's messages and continues "
+                    "with the new goal. Only works for subagents spawned by the "
+                    "current session that have completed (not still running). "
+                    "Mutually exclusive with mode='fork'."
+                ),
+            },
+            "mode": {
+                "type": "string",
+                "enum": ["fresh", "fork"],
+                "description": (
+                    "fresh (default): child starts with zero context. "
+                    "fork: child inherits the parent's conversation history and "
+                    "system prompt (shares prompt cache — cheaper for research "
+                    "tasks). Requires a provider with prompt caching. Mutually "
+                    "exclusive with resume."
+                ),
+            },
             "message": _p(
                 "string",
                 "Required for action='steer': the course correction, delivered to the child as a user "
@@ -207,6 +228,12 @@ DELEGATE_TASK_SCHEMA = {
 
 
 _LIVE_CONTROL_PARAMS = frozenset({"action", "subagent_id", "message"})
+# Fork (delegation v2): ``resume`` gives a FINISHED child a follow-up — the same capability
+# upstream advertises as ``action='continue'`` — so a one-shot session must not be offered it
+# either (tools/delegate_tool_continue.py refuses 'continue' there for the same reason: the
+# session ends with this call). Kept beside, not inside, _LIVE_CONTROL_PARAMS so an upstream
+# edit to that set cannot silently drop it. The handler still accepts the argument.
+_FORK_ONESHOT_HIDDEN_PARAMS = frozenset({"resume"})
 
 
 def oneshot_delegate_function(function: dict) -> dict:
@@ -218,7 +245,8 @@ def oneshot_delegate_function(function: dict) -> dict:
     for delivery in (_DELIVERY_INDEPENDENT, _DELIVERY_JOINED):
         description = description.replace(_DESCRIPTION_DELIVERY.format(delivery=delivery), _ONESHOT_DESCRIPTION_DELIVERY)
     params = function["parameters"]
-    properties = {k: v for k, v in params["properties"].items() if k not in _LIVE_CONTROL_PARAMS}
+    properties = {k: v for k, v in params["properties"].items()
+                  if k not in _LIVE_CONTROL_PARAMS and k not in _FORK_ONESHOT_HIDDEN_PARAMS}
     items = properties["tasks"]["items"]
     properties["tasks"] = {**properties["tasks"], "items": {
         **items, "properties": {k: v for k, v in items["properties"].items() if k != "group"},
@@ -278,10 +306,15 @@ registry.register(
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
         images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
         parent_agent=kw.get("parent_agent"),
+        resume=args.get("resume"),
+        mode=args.get("mode"),
     ),
     check_fn=check_delegate_requirements,
     emoji="🔀",
     dynamic_schema_overrides=_build_dynamic_schema_overrides,
     # The single-task top-level shape, kept for old transcripts.
     compat_args=("goal", "context", "images", "max_iterations", "output_schema", "role"),
+    is_read_only=False,
+    is_destructive=False,
+    is_concurrency_safe=False,
 )
