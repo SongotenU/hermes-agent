@@ -1079,7 +1079,7 @@ class GatewayBusySessionMixin:
     # Dispatched only on the idle path (busy dispatch has its own allowlist).
     _IDLE_COMMANDS = (
         "topic", "whoami", "platforms", "stop", "reasoning", "memory", "skills", "fast",
-        "approvals", "model", "personality", "suggestions", "save", "retry",
+        "approvals", "forget-approvals", "model", "personality", "suggestions", "save", "retry",
         "sethome", "compress", "usage", "billing", "insights", "reload",
         "bundles", "debug", "title", "resume", "branch", "rollback", "diff", "goal",
         "loop", "refine", "review", "voice", "curator",
