@@ -1073,7 +1073,10 @@ def _display_dedupe_key(holder: StoreHolder, row) -> tuple[Any, ...]:
     if row["role"] == "user" and row["display_kind"] == STEER_DISPLAY_KIND and (steer := sidecar_steer_text({
             "role": "user", "content": _decode_content(row["content"]), "display_kind": row["display_kind"],
             "api_content": row["api_content"]})):
-        dedupe_content = _encode_content(steer)
+        # Fork (STEER_PRIORITY_NOTE): the trailer is meta-guidance, not the user's words — the key is the
+        # words the row shows, so a fork steer row collapses with its typed twin (see the identity test).
+        from session_rules.turns import strip_steer_priority_trailer
+        dedupe_content = _encode_content(strip_steer_priority_trailer(steer) or steer)
     elif row["role"] == "user":
         handoff, live_view = split_user_originated_turn({
             "role": "user", "content": _decode_content(row["content"]),

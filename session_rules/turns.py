@@ -240,7 +240,25 @@ def steer_marker_text(text: Any) -> Optional[str]:
     end = text.find(STEER_MARKER_CLOSE, start)
     if end == -1:
         return None
+    # NOTE: this returns the FULL inner text byte-stably — stored display identities hash it
+    # (conversation_store steer-sidecar identity digests), so no stripping may happen here.
     return text[start:end].strip() or None
+
+
+def strip_steer_priority_trailer(inner: Optional[str]) -> Optional[str]:
+    """Fork (STEER_PRIORITY_NOTE): the delivery-time priority trailer rides inside the marker envelope; it is
+    meta-guidance, not the user's words. DISPLAY/ANCHOR consumers strip it — never the byte-stable
+    ``steer_marker_text`` whose output stored display identities hash."""
+    if not isinstance(inner, str):
+        return inner
+    try:
+        from agent.prompt_builder import STEER_PRIORITY_NOTE
+    except Exception:
+        STEER_PRIORITY_NOTE = ""
+    trailer = STEER_PRIORITY_NOTE or ""
+    if trailer and inner.endswith(trailer):
+        return inner[: -len(trailer)].rstrip() or None
+    return inner
 
 
 def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:
@@ -249,8 +267,8 @@ def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:
     Rows written while the current-turn anchor sat on the steer (#132165) hold the turn's prompt in ``content``
     and the marker only in the ``api_content`` sidecar."""
     sidecar = message.get("api_content")
-    return steer_marker_text(flatten_message_text(message.get("content"))) or (
-        steer_marker_text(sidecar) if isinstance(sidecar, str) else None)
+    return strip_steer_priority_trailer(steer_marker_text(flatten_message_text(message.get("content")))) or (
+        strip_steer_priority_trailer(steer_marker_text(sidecar)) if isinstance(sidecar, str) else None)
 
 
 def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
