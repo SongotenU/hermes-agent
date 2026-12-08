@@ -358,7 +358,8 @@ def _display_key(row: _StoredRow) -> tuple[Any, ...]:
     steer = policy.sidecar_steer_text(
         {"role": m.role, "content": m.content, "display_kind": m.display_kind, "api_content": m.api_content})
     if steer is not None:
-        content = steer
+        # Fork (STEER_PRIORITY_NOTE): the words the row shows, matching the real identity key.
+        content = policy.strip_steer_priority_trailer(steer) or steer
     elif m.role == "user":
         handoff, live = policy.split_user_originated_turn(
             {"role": "user", "content": m.content, "display_kind": m.display_kind, "display_metadata": m.display_metadata})

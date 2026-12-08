@@ -9,11 +9,15 @@ from session_rules.turns import sidecar_steer_text, split_user_originated_turn
 
 def _canonical_replayed_user_content(msg: dict[str, Any]) -> tuple[Any, bool]:
     """Return canonical live content and whether *msg* is composite. A steer row whose content holds the turn's
-    prompt is its steer words: it shares the prompt's text and timestamp but is not a copy of it."""
+    prompt is its steer words: it shares the prompt's text and timestamp but is not a copy of it.
+
+    Fork (STEER_PRIORITY_NOTE): the trailer is meta-guidance, not the user's words — the canonical content is
+    the words the row shows, matching the display-identity key in ``messages._display_dedupe_key``."""
     if msg.get("role") != "user":
         return None, False
     if (steer := sidecar_steer_text(msg)) is not None:
-        return steer, False
+        from session_rules.turns import strip_steer_priority_trailer
+        return strip_steer_priority_trailer(steer) or steer, False
     handoff, live_view = split_user_originated_turn(msg)
     is_composite = handoff is not None and live_view is not None
     return live_view.get("content") if is_composite else msg.get("content"), is_composite
