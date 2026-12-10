@@ -1317,6 +1317,45 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
         skills_by_category.setdefault(category, []).append((entry["load_name"], desc))
 
 
+def _skill_usage_signature():
+    """Usage-sidecar signature for the index cache key (None when unavailable)."""
+    try:
+        from tools.skill_usage import usage_file_signature
+        return usage_file_signature()
+    except Exception:
+        logger.debug("skill usage signature unavailable", exc_info=True)
+        return None
+
+
+def _unverified_agent_skill_names() -> set[str]:
+    """Names of agent-made skills with no proof line and no recorded use yet."""
+    try:
+        from tools.skill_usage import is_unverified_agent_skill, load_usage
+        usage = load_usage()
+    except Exception:
+        logger.debug("skill usage read failed; no unverified labels this build", exc_info=True)
+        return set()
+    return {name for name, record in usage.items() if is_unverified_agent_skill(record)}
+
+
+def _apply_unverified_labels(skills_by_category: dict[str, list[tuple[str, str]]],
+                             unverified: set[str]) -> None:
+    """Append the unverified marker to those skills' index rows, in place.
+
+    Mercury labels a self-made skill "unverified until used again"; Hermes only knows
+    provenance for agent-created records, so the label rides the description the model reads
+    and disappears on the first recorded use or an explicit ``verified`` proof line.
+    """
+    if not unverified:
+        return
+    marker = "[unverified — agent-made, not yet used again]"
+    for category, entries in skills_by_category.items():
+        skills_by_category[category] = [
+            (name, f"{desc} {marker}" if desc else marker) if name in unverified else (name, desc)
+            for name, desc in entries
+        ]
+
+
 def _render_skills_index(
     skills_by_category: dict[str, list[tuple[str, str]]],
     compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
@@ -1411,6 +1450,7 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), get_skill_desc_limit(),
+        _skill_usage_signature(),
     )
     snapshot = _load_skills_snapshot(skills_dir, manifest)
     app_gated = snapshot is not None and any(
@@ -1466,6 +1506,7 @@ def _build_skills_system_prompt_inner(
             if name not in listed:
                 listed.add(name)
                 skills_by_category.setdefault("plugin", []).append((name, desc))
+    _apply_unverified_labels(skills_by_category, _unverified_agent_skill_names())
     if snapshot is None:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {

@@ -14,7 +14,7 @@ import threading
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set
 
 from hermes_constants import get_hermes_home
 from agent.skill_utils import is_excluded_skill_path, is_external_skill_path
@@ -353,8 +353,24 @@ def _empty_record() -> dict[str, Any]:
     return {"created_by": None, "use_count": 0, "view_count": 0, "last_used_at": None, "last_viewed_at": None,
             "patch_count": 0, "patch_generation": 0, "last_reused_patch_generation": 0, "last_patched_at": None,
             "created_at": _now_iso(), "state": STATE_ACTIVE, "pinned": False, "archived_at": None,
+            # Proof line recorded when the creator (or a later patch) says what verified the skill
+            # works. An agent-created skill with no proof AND no use is labelled unverified in the
+            # skill index (agent/prompt_builder.py); the first reuse clears that label.
+            "verified": None, "verified_at": None,
             # When the curator first anchored this skill's inactivity clock (seed or re-anchor); None = never seen.
             "first_seen_at": None}
+
+
+def is_unverified_agent_skill(record: Any) -> bool:
+    """True for an agent-made skill nobody has used or verified yet (the index label's rule).
+
+    Foreground (user-directed) creates carry ``created_by: learn`` and never qualify; a
+    ``verified`` proof line or one recorded use clears the label, matching Mercury's
+    "unverified until used again" semantics without inventing a second lifecycle state."""
+    if not isinstance(record, dict):
+        return False
+    return (record.get("created_by") == "agent" and not record.get("verified")
+            and _non_negative_int(record.get("use_count")) == 0)
 
 
 def _backfilled(rec: Any) -> dict[str, Any]:
@@ -378,6 +394,19 @@ def _load_usage_strict() -> dict[str, dict[str, Any]]:
     if not isinstance(data, dict):
         raise ValueError(f"{path} holds a JSON {type(data).__name__}, not an object")
     return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+
+
+def usage_file_signature() -> Optional[tuple[int, int]]:
+    """``(mtime_ns, size)`` of the usage sidecar for prompt-cache keys; None when absent.
+
+    The skill index labels agent-made unused skills "unverified"; that label changes when the
+    sidecar changes, so the index cache key must include this signature or a long-lived process
+    serves the stale label."""
+    try:
+        st = _usage_file().stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 def load_usage() -> dict[str, dict[str, Any]]:
@@ -533,17 +562,25 @@ def bump_patch(skill_name: str, *, action: str = "patch", task_id: Optional[str]
 
 
 def record_created(skill_name: str, *, agent_created: bool, task_id: Optional[str] = None,
-                   session_id: Optional[str] = None) -> None:
+                   session_id: Optional[str] = None, verified: Optional[str] = None) -> None:
     """Persist creation provenance and emit a create fact; the record is reset (a create is a new logical skill).
 
     Foreground creates (``agent_created=False`` — e.g. ``/learn`` at the user's request) are stamped
     ``created_by="learn"``: a learning-signal marker, NOT the curator-management opt-in (``"agent"``),
     so /journey can show user-taught skills without handing them to autonomous curation.
+
+    ``verified`` is the creator's proof line ("ran the pipeline end-to-end"): stored on the record so
+    the skill index can label an agent-made skill unverified until it carries proof or is used again.
     """
+    proof = (verified or "").strip() or None
+    if proof and len(proof) > 200:
+        proof = proof[:200]
+
     def _apply(rec: dict[str, Any]) -> dict[str, Any]:
         rec.clear()
-        rec.update(_empty_record(), created_by="agent" if agent_created else "learn")
-        return {"created_by": rec["created_by"]}
+        rec.update(_empty_record(), created_by="agent" if agent_created else "learn",
+                   verified=proof, verified_at=_now_iso() if proof else None)
+        return {"created_by": rec["created_by"], "verified": rec["verified"]}
     _mutate_and_emit(skill_name, "created", _apply, task_id=task_id, session_id=session_id)
 
 
