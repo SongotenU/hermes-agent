@@ -101,6 +101,7 @@ class _SummaryFailureKind:
     truncated: bool
     degenerate: bool
     overloaded: bool
+    server_error: bool
 
     def fallback_reason(self) -> str:
         """Reason string for the one-shot main-model retry log line, most specific first."""
@@ -110,6 +111,7 @@ class _SummaryFailureKind:
             (self.empty_content, "returned empty content"), (self.overloaded, "was overloaded"),
             (self.model_not_found, "unavailable"),
             (self.streaming_closed, "closed stream prematurely"), (self.timeout, "timed out"),
+            (self.server_error, "returned a server error"),
         )
         return next((reason for flagged, reason in reasons if flagged), "failed")
 
@@ -162,6 +164,7 @@ def _classify_summary_failure(e: Exception, verdict: Any = None) -> _SummaryFail
         overloaded=(verdict is not None and verdict.reason is FailoverReason.overloaded)
         or classify_api_error(e).reason is FailoverReason.overloaded
         or any(marker in err for marker in ("overloaded", "at capacity", "over capacity")),
+        server_error=verdict is not None and verdict.reason is FailoverReason.server_error,
     )
 
 

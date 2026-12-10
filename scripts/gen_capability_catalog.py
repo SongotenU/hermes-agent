@@ -4,7 +4,7 @@
 Renders ONE table of every model-facing surface — slash commands and model tools —
 with its defining module and exposure path, so a new command/tool that forgets its
 docs shows up as a diff. Committed output:
-``website/docs/developer-guide/capability-catalog.md``.
+``apps/docs/content/en/developer-guide/capability-catalog.md``.
 
 Run:  scripts/run-in-hermes-env python3 scripts/gen_capability_catalog.py
 CI:   tests/hermes_cli/test_capability_catalog_current.py fails when the committed
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "website" / "docs" / "developer-guide" / "capability-catalog.md"
+OUT = ROOT / "apps" / "docs" / "content" / "en" / "developer-guide" / "capability-catalog.md"
 
 HEADER = """# Capability catalog
 
@@ -53,8 +53,7 @@ def _commands() -> list[tuple[str, ...]]:
 
 def _tools() -> list[tuple[str, ...]]:
     sys.path.insert(0, str(ROOT))
-    from model_tools import discover_builtin_tools
-    from tools.registry import registry
+    from tools.registry import discover_builtin_tools, registry
 
     discover_builtin_tools()
     rows = []
