@@ -106,8 +106,8 @@ def transfer_session_yolo(old_key: str, new_key: str) -> None:
     transfer_session(old_key, new_key)
     if not old_key or not new_key or old_key == new_key or not approval.is_session_yolo_enabled(old_key):
         return
-    approval.enable_session_yolo(new_key)
-    approval.disable_session_yolo(old_key)
+    approval.enable_session_yolo(new_key, audit=False)
+    approval.disable_session_yolo(old_key, audit=False)
 
 
 def with_session_yolo(model_config: Optional[dict], session_key: str) -> Optional[dict]:

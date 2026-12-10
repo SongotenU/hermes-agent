@@ -338,26 +338,29 @@ def _release_permission_mode_dependents(session_key: str) -> None:
         logger.debug("Failed to release permission-mode dependent resources for %s", session_key, exc_info=True)
 
 
-def _set_session_yolo(session_key: str, enabled: bool) -> None:
+def _set_session_yolo(session_key: str, enabled: bool, *, audit: bool = True) -> None:
     if not session_key:
         return
     with _lock:
         was_enabled = session_key in _session_yolo
         (_session_yolo.add if enabled else _session_yolo.discard)(session_key)
     _release_permission_mode_dependents(session_key)
-    if was_enabled != bool(enabled):
+    if audit and was_enabled != bool(enabled):
         record_mode_event(mode="yolo_on" if enabled else "yolo_off", surface="session")
 
 
-def enable_session_yolo(session_key: str) -> None:
-    """Enable YOLO bypass for a single session key (refused under a managed approvals.max_mode cap)."""
+def enable_session_yolo(session_key: str, *, audit: bool = True) -> None:
+    """Enable YOLO bypass for a single session key (refused under a managed approvals.max_mode cap).
+
+    ``audit=False`` is for a key MOVE (compression rotation / branch), where the policy does
+    not change: the old key's off + the new key's on would read as a spurious revoke."""
     if approval_context.session_yolo_allowed():
-        _set_session_yolo(session_key, True)
+        _set_session_yolo(session_key, True, audit=audit)
 
 
-def disable_session_yolo(session_key: str) -> None:
+def disable_session_yolo(session_key: str, *, audit: bool = True) -> None:
     """Disable YOLO bypass for a single session key."""
-    _set_session_yolo(session_key, False)
+    _set_session_yolo(session_key, False, audit=audit)
 
 
 def clear_session(session_key: str) -> None:
