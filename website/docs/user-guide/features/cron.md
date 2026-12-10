@@ -546,6 +546,21 @@ cron:
   failure_nudge_threshold: 3   # default; 0 disables the nudge
 ```
 
+Set `cron.auto_disable_after_failures` to make that review nudge an action: when a
+recurring job's failed-run streak reaches the threshold, the job is **paused** (not
+deleted) and the failure message for that run says the job was paused automatically
+and how to resume it (`hermes cron resume <job>`). A resumed job starts with a clean
+marker. The default is `0` (off), so nothing changes until you opt in. Transient
+causes with their own recovery ladders — a model that was unreachable, a locked
+session store, a provider quota window — never trip the auto-disable, so an outage
+cannot silently pause a healthy schedule. One-shot jobs and manual runs never trip
+it either.
+
+```yaml
+cron:
+  auto_disable_after_failures: 5   # default 0 = off
+```
+
 ### Automatic re-runs when the model was unreachable
 
 A recurring job whose run fails with a transient network or DNS error before

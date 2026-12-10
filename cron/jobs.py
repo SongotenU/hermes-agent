@@ -1662,6 +1662,7 @@ def _complete_job_record(job: dict[str, Any]) -> None:
 def _activate_job_record(job: dict[str, Any]) -> None:
     """Clear pause markers in place so *job* is runnable again."""
     job.update(enabled=True, state="scheduled", paused_at=None, paused_reason=None)
+    job.pop("auto_disabled", None)
     job.pop(SKIP_MISSED_ON_RESUME, None)
 
 
@@ -2212,6 +2213,7 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
         "state": "scheduled",
         "paused_at": None,
         "paused_reason": None,
+        "auto_disabled": None,
         "next_run_at": next_run_at,
         **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
            if skip_missed else {}),
@@ -2236,6 +2238,7 @@ def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dic
         "state": "scheduled",
         "paused_at": None,
         "paused_reason": None,
+        "auto_disabled": None,
         "next_run_at": manual_run_at,
         # Run-now intent, so cron expression/TZ repair guards don't treat it as stale state; the
         # overwritten slot comes back at claim time (an extra fire, cron/extra_fire.py).
@@ -2542,6 +2545,11 @@ def mark_job_run(
             extra_fire.settle(job, now)
         else:
             _advance_after_run(job, now, ladder_rung=ladder_rung)
+            _maybe_auto_disable(
+                job, now, extra=extra, success=success, status=status,
+                model_unreachable=model_unreachable, storage_busy=storage_busy,
+                quota_hold_seconds=quota_hold_seconds,
+            )
         from cron import quota_hold
         from cron.unreachable_retry import clear_state, plan_retry
 
@@ -2827,6 +2835,59 @@ def _cron_config_number(key: str, default: Any, cast: Callable[[Any], Any]) -> A
 def _completed_oneshot_retention_days() -> float:
     """``cron.completed_retention_days``; non-positive disables the sweep (records kept forever)."""
     return _cron_config_number("completed_retention_days", COMPLETED_ONESHOT_RETENTION_DAYS, float)
+
+
+DEFAULT_AUTO_DISABLE_AFTER_FAILURES = 0
+
+
+def _auto_disable_after_failures() -> int:
+    """``cron.auto_disable_after_failures``; 0 (default) keeps today's behaviour.
+
+    A recurring job whose failed-run streak reaches this threshold is paused with a
+    ``paused_reason`` and an ``auto_disabled`` marker, and the failure delivery for that run
+    names the pause and the resume command (never a silent disable)."""
+    try:
+        return max(0, int(_cron_config_number(
+            "auto_disable_after_failures", DEFAULT_AUTO_DISABLE_AFTER_FAILURES, int)))
+    except (TypeError, ValueError):
+        return DEFAULT_AUTO_DISABLE_AFTER_FAILURES
+
+
+AUTO_DISABLED_PAUSE_PREFIX = "auto-disabled after "
+
+
+def _maybe_auto_disable(
+    job: dict[str, Any], now: str, *, extra: bool, success: bool, status: Optional[str],
+    model_unreachable: bool, storage_busy: bool, quota_hold_seconds: Optional[float],
+) -> None:
+    """Pause a recurring job whose consecutive-failure streak reached the threshold.
+
+    Deliberately skips manual/extra fires (they do not own the schedule) and every cause with
+    its own recovery ladder — an unreachable model, a locked store, or a provider quota window
+    would otherwise pause a healthy job during a transient outage. The caller records this
+    marker; the run's failure delivery announces it (scheduler._auto_disable_notice).
+    """
+    if success or extra or status == "cancelled":
+        return
+    if model_unreachable or storage_busy or quota_hold_seconds:
+        return
+    schedule = job.get("schedule")
+    kind = schedule.get("kind") if isinstance(schedule, dict) else None
+    if kind not in {"cron", "interval"}:
+        return
+    if job.get("state") == "paused":
+        return
+    threshold = _auto_disable_after_failures()
+    if threshold <= 0:
+        return
+    streak = int(job.get("failure_streak") or 0)
+    if streak < threshold:
+        return
+    job["enabled"] = False
+    job["state"] = "paused"
+    job["paused_at"] = now
+    job["paused_reason"] = f"{AUTO_DISABLED_PAUSE_PREFIX}{streak} consecutive failed runs"
+    job["auto_disabled"] = {"at": now, "failures": streak}
 
 
 def _sweep_completed_oneshots(

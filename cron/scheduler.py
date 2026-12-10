@@ -135,6 +135,37 @@ def _fallback_chain_phrase(job: Optional[dict] = None) -> str:
     )
 
 
+def _auto_disable_notice(job: dict) -> str:
+    """One-line notice when THIS job is paused by ``cron.auto_disable_after_failures``.
+
+    Reads the stored record (the in-flight snapshot predates ``mark_job_run``) and only
+    answers for a job whose pause marker is present; a resumed job clears it, so the notice
+    never outlives the pause.
+    """
+    job_id = job.get("id")
+    if not job_id:
+        return ""
+    try:
+        from cron.jobs import AUTO_DISABLED_PAUSE_PREFIX, get_job  # local: avoid import cycle at module load
+        record = get_job(job_id) or {}
+    except Exception:
+        logger.debug("auto-disable notice read failed for %s", job_id, exc_info=True)
+        return ""
+    marker = record.get("auto_disabled")
+    if not isinstance(marker, dict) or not marker.get("failures"):
+        return ""
+    if record.get("state") != "paused":
+        return ""  # an out-of-band re-enable must not resurrect the notice
+    reason = record.get("paused_reason") or ""
+    if not str(reason).startswith(AUTO_DISABLED_PAUSE_PREFIX):
+        return ""
+    ref = record.get("name") or record.get("id") or job_id
+    return (
+        f"\nThis job was paused automatically after {marker['failures']} consecutive failed "
+        f"runs. Fix it, then resume with `hermes cron resume {ref}`."
+    )
+
+
 def _failure_streak_nudge(job: dict) -> str:
     """Review nudge when a recurring job keeps failing, else "". The failure message is delivered
     BEFORE mark_job_run records this run, hence stored ``failure_streak`` + 1. Threshold:
@@ -2902,11 +2933,12 @@ def _compose_run_delivery(
             from cron.scheduler_failure_copy import generic_failure_notice
             deliver_content = generic_failure_notice(
                 job.get("name") or job["id"], job["id"], err.strip().rstrip("."),
-            ) + _failure_streak_nudge(job)
+            ) + _failure_streak_nudge(job) + _auto_disable_notice(job)
         else:
             from cron.quota_hold import hold_notice
             deliver_content = (
                 _summarize_cron_failure_for_delivery(job, error) + _failure_streak_nudge(job)
+                + _auto_disable_notice(job)
                 # The one alert on entering a provider-window hold says so (#89376).
                 + hold_notice(job, job.get("_quota_hold_seconds"))
             )

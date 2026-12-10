@@ -7,17 +7,10 @@ docs of config.yaml.
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
-
-#: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
-#: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
-#: (the 3.14 pin shipped between the two without a migration); a saved config still holding one
-#: is the template copied, and the config migration unsets it, never a user's own pin.
-DEFAULT_SANDBOX_IMAGE = "nousresearch/hermes-sandbox:desktop"
-LEGACY_SANDBOX_IMAGES = ("nikolaik/python-nodejs:python3.11-nodejs20", "nikolaik/python-nodejs:python3.14-nodejs22")
-LEGACY_SANDBOX_IMAGE = LEGACY_SANDBOX_IMAGES[0]
-# Vercel Sandbox managed image (Vercel deprecated its `runtime` presets in Aug 2026).
-DEFAULT_VERCEL_IMAGE = "vercel/sandbox/universal:latest"
-LEGACY_VERCEL_RUNTIME = "node24"  # the seeded pre-49 default, never a user choice
+from hermes_cli.config_defaults_images import (
+    DEFAULT_SANDBOX_IMAGE, LEGACY_SANDBOX_IMAGES, LEGACY_SANDBOX_IMAGE,
+    DEFAULT_VERCEL_IMAGE, LEGACY_VERCEL_RUNTIME,
+)
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
@@ -1773,6 +1766,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # overrides: HERMES_CRON_SKIP_WHEN_BUSY / HERMES_CRON_MIN_INTERVAL.
         "skip_when_busy": False,
         "min_interval_seconds": 0,
+        # Auto-disable (opt-in): pause a recurring job after N consecutive failed runs. The
+        # failure delivery that crosses the threshold says so and names the resume command;
+        # a resumed job clears the marker. Transient causes with their own recovery ladders
+        # (model unreachable, storage busy, provider quota hold) never trip it. 0 = off.
+        "auto_disable_after_failures": 0,
         # Default model for cron jobs (WHAT model runs). Fire-time resolution: per-job pin >
         # cron.model > model.default (the main agent model). An unpinned job follows the main
         # model on every run; cron.model decouples the whole fleet from chat. "" = fall through.
