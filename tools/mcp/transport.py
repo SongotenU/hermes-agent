@@ -150,9 +150,48 @@ def _build_mcp_http_client(
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
     }
+    hooks = []
     if rejection_sink is not None:
-        kwargs["event_hooks"] = {"response": [_make_http_rejection_recorder(rejection_sink)]}
+        hooks.append(_make_http_rejection_recorder(rejection_sink))
+    # Fork: the SSRF redirect guard rides every built client (probe and SDK-owned alike),
+    # chained after the optional rejection recorder per the pre-existing hook order.
+    hooks.append(_make_ssrf_redirect_guard(url))
+    kwargs["event_hooks"] = {"response": hooks}
     return build_client(**kwargs)
+
+
+def _make_ssrf_redirect_guard(original_url: str):
+    """Response-hook factory: refuse redirect hops that leave the configured origin's trust class.
+
+    The MCP URL comes from the user's config, but a redirect target is chosen by the remote
+    server: a public endpoint ``302``-ing to ``http://169.254.169.254/…`` or an internal host
+    would otherwise be dialed by the follower (httpx, or the SDK's client) with no re-validation —
+    mirroring ``vision_tools._ssrf_redirect_guard``. MCP-specific exemption: when the CONFIGURED
+    URL is itself private/loopback (the common local-server setup), its redirects are not policed
+    — a local endpoint is the user's own trust domain, and blocking same-host scheme upgrades
+    (http → https on 127.0.0.1) would break working servers. The origin's class is resolved once
+    per hook lifetime (one client build) through the same policy as the pre-flight checks
+    (``security.allow_private_urls`` / per-host allowlist), so a user who opted into private URLs
+    keeps redirects to private URLs.
+    """
+    origin_is_public: Optional[bool] = None
+
+    async def _guard(response) -> None:
+        nonlocal origin_is_public
+        from utils.url_safety import async_is_safe_url, redirect_target_from_response
+        redirect_url = redirect_target_from_response(response)
+        if not redirect_url:
+            return
+        if origin_is_public is None:
+            origin_is_public = await async_is_safe_url(original_url)
+        if not origin_is_public:
+            return
+        if not await async_is_safe_url(redirect_url):
+            raise ValueError(
+                f"Blocked redirect to private/internal address: {redirect_url} "
+                f"(configured MCP endpoint: {original_url})")
+
+    return _guard
 
 
 def _pgroup_alive(pgid: Optional[int]) -> bool:

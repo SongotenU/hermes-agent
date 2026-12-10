@@ -51,6 +51,11 @@ def _prompt_preview(db, content, display_kind, summary, display_metadata):
         content = steer_marker_text(flatten_message_text(content))
         if content is None:
             return ""
+        # Fork (STEER_PRIORITY_NOTE): the delivery-time trailer is meta-guidance, not the user's words.
+        from session_rules.turns import strip_steer_priority_trailer
+        content = strip_steer_priority_trailer(content)
+        if content is None:
+            return ""
     if isinstance(content, list):
         content = " ".join(
             part if isinstance(part, str) else part.get("text", "")
