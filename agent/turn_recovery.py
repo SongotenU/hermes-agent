@@ -629,11 +629,25 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
     clamped = clamp_config_to_levels(sent, levels)
     if clamped is not None and clamped is not sent:
         agent._reasoning_effort_levels = levels
+        _remember_rejection(agent, levels)
         _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using {clamped['effort']} (it accepts {', '.join(levels)}), retrying...")
         return
     agent._reasoning_effort_rejected = True
+    _remember_rejection(agent, ())
     _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...")
     logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
+
+
+def _remember_rejection(agent: Any, levels: tuple[str, ...]) -> None:
+    """Persist this route's effort rejection for later sessions (7-day TTL, fail-open)."""
+    try:
+        from agent.reasoning_rejection_cache import record_rejection
+        record_rejection(
+            getattr(agent, "provider", ""), getattr(agent, "base_url", ""),
+            getattr(agent, "model", ""), levels,
+        )
+    except Exception:
+        logger.debug("reasoning rejection cache write failed", exc_info=True)
 
 
 def recover_after_classification(
