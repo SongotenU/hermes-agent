@@ -8,10 +8,13 @@ prefix.
 
 from __future__ import annotations
 
+import logging
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from io import StringIO
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 VALID_APPROVAL_MODES = ("manual", "smart", "off")
 
@@ -61,6 +64,12 @@ def run_approval_mode_command(requested_mode: Optional[str]) -> ApprovalModeResu
             False, effective, False,
             f"Approval mode remains {effective}; the requested value did not become effective.",
         )
+    if effective != current:
+        try:
+            from hermes_state_approvals import record_mode_event
+            record_mode_event(mode=effective, previous=current, surface="approvals_command")
+        except Exception:
+            logger.debug("approval mode audit write failed", exc_info=True)
     return ApprovalModeResult(
         True, effective, effective != current, f"Approval mode: {effective} (persistent profile setting).",
     )

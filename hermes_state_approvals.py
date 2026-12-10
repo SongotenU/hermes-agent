@@ -26,7 +26,7 @@ from typing import Any, Optional
 
 logger = logging.getLogger("hermes_state")
 
-_EVENT_KINDS = ("asked", "decided")
+_EVENT_KINDS = ("asked", "decided", "mode")
 
 
 def _db_path():
@@ -75,7 +75,7 @@ def record_approval_event(
     tool_call_id: str = "",
     detail: str = "",
 ) -> bool:
-    """Append one audit row (``event`` = 'asked' | 'decided'). Best-effort: returns False
+    """Append one audit row (``event`` = 'asked' | 'decided' | 'mode'). Best-effort: returns False
     on any failure (logged at debug), never raises, never blocks."""
     if event not in _EVENT_KINDS:
         return False
@@ -97,6 +97,29 @@ def record_approval_event(
     except Exception:
         logger.debug("approval audit append failed (event=%s request_id=%s)",
                      event, request_id, exc_info=True)
+        return False
+
+
+def record_mode_event(*, mode: str, previous: str = "", surface: str = "",
+                      session_id: Optional[str] = None) -> bool:
+    """Audit a security-mode change (``/approvals`` mode, session YOLO on/off).
+
+    Mode changes are the other half of Mercury's audit ledger: the pair ledger records
+    asks and decisions, and this records the policy shift that makes future asks
+    unnecessary. Best-effort like every audit write; never raises."""
+    try:
+        if session_id is None:
+            from approval import context as approval_context
+            obs = approval_context.get_observability_context()
+            session_id = str(obs.get("session_id") or "")
+        import uuid
+        return record_approval_event(
+            session_id=session_id or "", request_id=uuid.uuid4().hex, event="mode",
+            outcome=str(mode or ""), choice=str(previous or ""), surface=surface,
+            detail=(f"{previous}->{mode}" if previous and previous != mode else str(mode or "")),
+        )
+    except Exception:
+        logger.debug("approval mode audit append failed (mode=%s)", mode, exc_info=True)
         return False
 
 

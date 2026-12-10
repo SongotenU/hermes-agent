@@ -43,6 +43,7 @@ from approval.gateway_wait import _await_gateway_decision
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
+from hermes_state_approvals import record_mode_event
 
 logger = logging.getLogger(__name__)
 
@@ -341,8 +342,11 @@ def _set_session_yolo(session_key: str, enabled: bool) -> None:
     if not session_key:
         return
     with _lock:
+        was_enabled = session_key in _session_yolo
         (_session_yolo.add if enabled else _session_yolo.discard)(session_key)
     _release_permission_mode_dependents(session_key)
+    if was_enabled != bool(enabled):
+        record_mode_event(mode="yolo_on" if enabled else "yolo_off", surface="session")
 
 
 def enable_session_yolo(session_key: str) -> None:
