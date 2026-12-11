@@ -659,10 +659,6 @@ class TestCompress:
 
 
 
-
-
-
-
     def test_max_tokens_coercion_treats_non_int_as_no_reservation(self):
         """A non-int / non-positive max_tokens must coerce safely so the
         threshold arithmetic never raises. Guards the path where a mocked
@@ -843,7 +839,6 @@ class TestNonStringContent:
         assert summary != SUMMARY_PREFIX
         # Transient cooldown engaged so we don't immediately retry the bad proxy.
         assert c._summary_failure_cooldown_until > 0
-
 
 
     def test_string_message_coerced_to_summary_content(self):
