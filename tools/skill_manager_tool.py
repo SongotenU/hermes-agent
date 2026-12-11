@@ -497,10 +497,15 @@ def _clip(text: str, n: int, ellipsis: str) -> str:
 
 # --- Core actions -------------------------------------------------------------
 
-def _create_skill(name: str, content: str, category: str | None = None) -> dict[str, Any]:
+def _create_skill(name: str, content: str, category: str | None = None,
+                  verified: str | None = None) -> dict[str, Any]:
     if err := (_validate_name(name) or _validate_category(category)
                or _validate_frontmatter(content) or _validate_content_size(content)):
         return _err(err)
+    proof = (verified or "").strip()
+    if len(proof) > 200:
+        return _err("verified must be at most 200 characters: state in one line what proved the "
+                    "skill works (a command that ran, a test that passed, an end-to-end path).")
     if existing := _find_skill(name):
         return _err(f"A skill named '{name}' already exists at {existing['path']}.")
     skill_dir = _resolve_skill_dir(name, category)
@@ -531,6 +536,7 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
         "success": True, "message": f"Skill '{name}' created.", "path": str(display),
         "skill_md": str(skill_md), "_change": {"description": _description_preview(content)},
         **({"category": category} if category else {}),
+        **({"verified": proof} if proof else {}),
         "hint": "To add reference files, templates, or scripts, use "
                 f"skill_manage(action='write_file', name='{name}', file_path='references/example.md', "
                 "file_content='...')"}
@@ -734,7 +740,7 @@ def _apply_skill_write_gate(action, name, **payload_kwargs):
 
 
 _FLAT_OP_KEYS = ("content", "category", "file_path", "file_content", "old_string", "new_string",
-                 "absorbed_into", "operations")
+                 "absorbed_into", "operations", "verified")
 
 
 def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
@@ -772,7 +778,7 @@ def _act_patch(a):
 # action -> handler(args dict) returning a result dict, or a tool_error JSON string for
 # argument-shape errors. "edit" is a legacy alias for a full rewrite (not in the schema).
 _ACTION_HANDLERS = {
-    "create": lambda a: _create_skill(a["name"], a["content"], a["category"]),
+    "create": lambda a: _create_skill(a["name"], a["content"], a["category"], a.get("verified")),
     "edit": lambda a: _edit_skill(a["name"], a["content"]),
     "patch": _act_patch,
     "delete": lambda a: _delete_skill(a["name"], absorbed_into=a["absorbed_into"]),
@@ -781,7 +787,7 @@ _ACTION_HANDLERS = {
 
 
 def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
-                    session_id, ledger_before) -> None:
+                    session_id, ledger_before, verified=None) -> None:
     """Best-effort post-mutation side effects (never break the tool): ledger, prompt-cache
     clear, curator telemetry (which fires ``on_skill_lifecycle`` for plugins)."""
     with suppress(Exception):
@@ -810,7 +816,7 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
         from tools.skill_provenance import is_background_review
         if action == "create":
             record_created(name, agent_created=is_background_review(),
-                           task_id=task_id, session_id=session_id)
+                           task_id=task_id, session_id=session_id, verified=verified)
         elif action in {"patch", "edit", "write_file", "remove_file"}:
             bump_patch(name, action=action, task_id=task_id, session_id=session_id)
         elif action == "delete" and not result.get("_archived"):
@@ -821,7 +827,7 @@ def skill_manage(
     action: str, name: str, content: str | None = None, category: str | None = None, file_path: str | None = None,
     file_content: str | None = None, old_string: str | None = None, new_string: str | None = None,
     replace_all: bool = False, absorbed_into: str | None = None, task_id: str | None = None,
-    session_id: str | None = None, operations=None) -> str:
+    session_id: str | None = None, operations=None, verified: str | None = None) -> str:
     """Dispatch to the action handler -> JSON string. ``operations`` (atomic batch shape,
     see _skill_manage_batch) overrides the flat fields."""
     if operations is not None:
@@ -833,7 +839,7 @@ def skill_manage(
     # of origin; bypassed when replaying an approved staged write.
     args = dict(content=content, category=category, file_path=file_path, file_content=file_content,
                 old_string=old_string, new_string=new_string, replace_all=replace_all,
-                absorbed_into=absorbed_into)
+                absorbed_into=absorbed_into, verified=verified)
     if (gate_result := _apply_skill_write_gate(action, name, **args)) is not None:
         return gate_result
     if (shape_err := _op_shape_error(action, args)) is not None:
@@ -865,7 +871,8 @@ def skill_manage(
         if result.get("success"):
             _record_success(
                 action, name, result, file_path=file_path, absorbed_into=absorbed_into,
-                task_id=task_id, session_id=session_id, ledger_before=_ledger_before)
+                task_id=task_id, session_id=session_id, ledger_before=_ledger_before,
+                verified=verified)
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -940,6 +947,10 @@ SKILL_MANAGE_SCHEMA = {
                                     "description": "Full SKILL.md text (YAML frontmatter + markdown body)."},
                         "category": {"type": "string",
                                      "description": "Optional category subdir (e.g. 'devops')."},
+                        "verified": {"type": "string",
+                                     "description": "Optional proof line: what verified the skill works "
+                                                    "(a command that ran, a test that passed). An agent-made "
+                                                    "skill without it is listed as unverified until first reuse."},
                     }, ("content",)),
                     _op_schema("patch", {
                         "old_string": _OLD_STRING, "new_string": _NEW_STRING,
@@ -986,4 +997,4 @@ registry.register(
         args, task_id=kw.get("task_id"), session_id=kw.get("session_id")),
     # The flat single-op shape old transcripts replay, and the batch's top-level default name.
     compat_args=("action", "name", "content", "category", "file_path", "file_content", "old_string",
-                 "new_string", "replace_all", "absorbed_into"))
+                 "new_string", "replace_all", "absorbed_into", "verified"))

@@ -178,6 +178,12 @@ def prepare_iteration(
     # the turn-end hand-back, so no row already sent or persisted is ever reordered.
     _deliver_pending_steer_at_tool_tail(agent, messages)
 
+    # DSH-parity in-history system updates: a system-state change that would defer to
+    # the next session rides a NEW system row at the tail on capable routes (cached
+    # prefix untouched). Incapable routes leave the queue for the deferral path.
+    from agent.in_history_system_updates import inject_pending_in_history_updates
+    inject_pending_in_history_updates(agent, messages)
+
     # One-shot run-budget wrap-up notice at 80% of agent.run_budget_seconds, appended to the
     # newest tool result; off with no budget.
     if getattr(agent, "run_budget_seconds", None):
