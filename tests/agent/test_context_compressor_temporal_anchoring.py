@@ -29,6 +29,13 @@ def _compressor() -> ContextCompressor:
         )
 
 
+# A plausible summary body: the fork's degenerate-summary gate
+# (agent.context_compressor_failures.check_degenerate_summary) rejects a body too short to
+# cover the transcript ("summary" alone trips the scaled floor), so the mocks must carry
+# something the gate would accept in a real compaction.
+_SUMMARY_BODY = "Detailed recap of the compacted conversation history and its outstanding tasks."
+
+
 def _response(content: str):
     mock_response = MagicMock()
     mock_response.choices = [MagicMock()]
@@ -60,7 +67,7 @@ def test_clock_failure_omits_rule_but_compaction_still_runs():
         raise RuntimeError("clock unavailable")
 
     with patch.object(hermes_time, "now", _boom), patch(
-        "agent.context_compressor.call_llm", return_value=_response("summary")
+        "agent.context_compressor.call_llm", return_value=_response(_SUMMARY_BODY)
     ) as mock_call:
         result = compressor._generate_summary(_turns())
 
@@ -78,7 +85,7 @@ def test_anchoring_rule_uses_date_from_hermes_time_now():
     compressor = _compressor()
     fixed = datetime(2025, 12, 31, 23, 30, tzinfo=UTC)
     with patch.object(hermes_time, "now", lambda: fixed), patch(
-        "agent.context_compressor.call_llm", return_value=_response("summary")
+        "agent.context_compressor.call_llm", return_value=_response(_SUMMARY_BODY)
     ) as mock_call:
         compressor._generate_summary(_turns())
 

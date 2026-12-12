@@ -37,6 +37,7 @@ from agent.turn_failure_copy import (
     _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
 )
+from agent.reasoning_rejection_cache import remember_rejection as _remember_rejection
 from agent.route_verdicts import route_visit
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import (
@@ -628,6 +629,7 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> bool:
     clamped = clamp_config_to_levels(sent, levels)
     if clamped is not None and clamped is not sent:
         agent._reasoning_effort_levels = levels
+        _remember_rejection(agent, levels)
         _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using {clamped['effort']} (it accepts {', '.join(levels)}), retrying...")
         return True
     _drop_rejected_effort(agent, sent)
@@ -637,9 +639,9 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> bool:
 def _drop_rejected_effort(agent, sent: dict) -> None:
     """Omit the reasoning fields until the route changes (route default)."""
     agent._reasoning_effort_rejected = True
+    _remember_rejection(agent, ())
     _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...")
     logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
-
 
 def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bool:
     """Route rejecting a reasoning disable: a reasoning-mandatory route (Nous Portal / OpenRouter,
@@ -687,7 +689,6 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
         _vlines(agent, f"⚠️  {agent.model} rejects disabling reasoning — using the route's default until the route changes, retrying...")
         logger.warning("%sReasoning-disable recovery: dropping reasoning disable for %s", agent.log_prefix, agent.model)
     return True
-
 
 def recover_after_classification(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,

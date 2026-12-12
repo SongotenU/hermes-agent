@@ -418,8 +418,16 @@ function reconcileInner(): void {
       // Removal owns the durable write; a separate unpin would race its
       // revision snapshot. Archive clears the pin in the same PATCH.
       if (!isSessionRemovalPending(id)) {
+        // Try to find the profile from the loaded session list. If the row
+        // isn't loaded yet (e.g. cross-profile session, list not fetched),
+        // still attempt the PATCH without a profile — the API will use the
+        // active profile, which is the best-effort path. Log failures so
+        // they're diagnosable instead of silently swallowed.
         const row = loadedRowFor(id)
-        void writePin(id, false, row?.profile ?? profileFor(id), row?.connection_id).catch(() => {})
+        const profile = row?.profile ?? profileFor(id)
+        void writePin(id, false, profile, row?.connection_id).catch(err => {
+          console.warn('[session-pin-sync] unpin failed for', id, 'profile:', profile, err)
+        })
       }
     }
   }

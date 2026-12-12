@@ -42,6 +42,11 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
   even one whose `env=` was rebuilt or `HERMES_*`-scrubbed (`tests/_fixtures/child_lazy_install_fence.py`):
   a real gateway/CLI in a fresh home otherwise spawns the detached default-plugins installer. A child
   that must install for real passes `HERMES_DISABLE_LAZY_INSTALLS="0"`.
+- **A quarantine needs an owner.** `@pytest.mark.skip` / `pytest.skip()` / `xfail` without a
+  condition that resolves itself carries a tracking line directly above it —
+  `# quarantine: #<issue> <why this is skipped>` — and the issue says what unblocks it. An
+  unreasoned skip hides a broken surface forever and is rejected in review; deleting the skip is
+  the fix, not widening it.
 - **Placement mirrors the source tree.** A test lives in `tests/<top-level source dir>/` (`tests/hermes_cli/`,
   `tests/agent/`, `tests/cron/`, `tests/gateway/relay/`, ...); installer/updater script tests
   under `tests/scripts/{install,desktop_update}/`. Only tests of root-level modules (`batch_runner`,
