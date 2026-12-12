@@ -60,7 +60,6 @@ import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
   $hydrationSyncProfile,
-  $profiles,
   ensureGatewayAgent,
   ensureGatewayProfile,
   freshSessionServed,
@@ -112,6 +111,7 @@ import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
 import {
   type PluginProfileRequestOptions,
   type PluginProfileRoute,
+  pluginProfileRoutes,
   pluginRouteGoneMessage,
   pluginRouteStillRegistered,
   requestPluginProfile
@@ -1239,27 +1239,9 @@ export const host = {
   /** One-shot system status snapshot (platforms, versions, …). */
   status: async () => getStatus(),
 
-  /** Credential-free routes across every current registry source. Identity is
-   *  the (connectionId, profile) pair; endpoint/auth details stay in Electron. */
-  profileRoutes: async () => {
-    const desktop = window.hermesDesktop
-    const getProfileRoutes = desktop?.getProfileRoutes
-
-    if (!getProfileRoutes) {
-      throw new Error('Hermes Desktop connection routing unavailable')
-    }
-
-    let profiles = $profiles.get()
-
-    try {
-      profiles = await refreshProfiles()
-    } catch {
-      // Route inventory is a read: a transient backend failure falls back to
-      // the last cache. Electron always adds the primary Desktop profile.
-    }
-
-    return getProfileRoutes(profiles.map(profile => profile.name))
-  },
+  /** Credential-free routes, optionally limited to one captured connection.
+   *  Identity is (connectionId, profile); endpoint/auth details stay in Electron. */
+  profileRoutes: pluginProfileRoutes,
 
   /** Gateway JSON-RPC through a credential-free route descriptor without
    *  foregrounding it. Passing a bare profile is the v1/local compatibility
@@ -1767,9 +1749,9 @@ export * as icons from '@/lib/icons'
 /** IME-aware Enter: true only for a real submit Enter, never a CJK composition
  *  commit (`isComposing` or the legacy keyCode 229). Use it on every plugin
  *  text field whose bare Enter performs an action. */
-export { isSubmitEnter } from '@/lib/ime'
+export { isImeComposing, isSubmitEnter } from '@/lib/ime'
 export { type KeybindContribution, KEYBINDS_AREA, PLUGIN_APP_ACTIONS } from '@/lib/keybinds/actions'
-export { formatModifierToken } from '@/lib/keybinds/combo'
+export { formatModifierToken, isEditableTarget, OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 /** A `Map` with a ceiling, for the module-level caches a plugin keeps across
  *  a renderer that stays open for days. Only for values that can be
  *  regenerated — eviction costs a recompute or a refetch, never correctness. */
