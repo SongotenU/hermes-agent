@@ -1173,34 +1173,6 @@ def _compression_deferred_result(agent, messages: list[dict], api_call_count: in
     )
 
 
-def _provider_overflow_exhausted_result(
-    agent, messages: list[dict], conversation_history, api_call_count: int,
-    request_pressure_tokens: int, max_compression_attempts: int,
-) -> dict[str, Any]:
-    """Fail closed when a rebuilt request is still too large after recovery."""
-    agent._flush_status_buffer()
-    logger.error(
-        "%sContext compression failed after %d attempts; rebuilt request "
-        "remains over threshold at ~%s tokens.",
-        agent.log_prefix, max_compression_attempts, f"{request_pressure_tokens:,}",
-    )
-    # Host progress-aware timeout (#98722, salvaged from #98741): the provider proved the request does not
-    # fit, but this recovery pass spent the full wait budget without a committed summary. Re-sending the
-    # unchanged request would bounce off the same overflow error and re-enter compression in the same turn.
-    # End the turn with the typed recovery contract instead — transcript intact, no further doomed provider
-    # sends.
-    # Prior <3 retries (or an earlier successful tool batch) leave a tool-result tail. Closing it here
-    # matches interrupt aborts (#48879 / #52592) so the next user turn is not tool→user for strict
-    # providers.
-    agent._persist_session(messages, conversation_history)
-    return _partial_turn_result(
-        site_copy("context_overflow", model=agent.model),
-        messages, api_call_count, failed=True, compression_exhausted=True,
-        turn_exit_reason="context_compression_exhausted",
-        failure_reason="context_overflow", failure_retryable=False,
-    )
-
-
 def _rewrite_system_content_blocks(system_message: dict, effective: str) -> bool:
     """Rewrite a cache-decorated system message in place, keeping its blocks (a bare string
     over the ``[static prefix, volatile tail]`` list would drop both cache_control
