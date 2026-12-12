@@ -95,7 +95,7 @@ def repo_files(repo: str) -> list[HFFileGroup]:
     files = _get_json(url)
 
     singles: list[tuple[str, int]] = []
-    splits: dict[str, list[tuple[int, str, int]]] = {}
+    splits: dict[str, list[tuple[int, str, int, int]]] = {}
     for f in files:
         path = str(f.get("path", ""))
         if not path.lower().endswith(".gguf"):
@@ -107,7 +107,7 @@ def repo_files(repo: str) -> list[HFFileGroup]:
         size = int(f.get("size") or 0)
         m = _SPLIT_RE.search(path)
         if m:
-            splits.setdefault(path[: m.start()], []).append((int(m.group(1)), path, size))
+            splits.setdefault(path[: m.start()], []).append((int(m.group(1)), path, size, int(m.group(2))))
         else:
             singles.append((path, size))
 
@@ -115,8 +115,14 @@ def repo_files(repo: str) -> list[HFFileGroup]:
               for path, size in singles]
     for stem, parts in splits.items():
         parts.sort()
-        groups.append(HFFileGroup(label=_quant_label(stem), paths=tuple(p for _, p, _ in parts),
-                                  total_bytes=sum(s for _, _, s in parts)))
+        totals = {p[3] for p in parts}
+        if len(totals) != 1 or [p[0] for p in parts] != list(range(1, totals.pop() + 1)):
+            continue  # a part is missing from the repo (publisher removed it mid-life, or the upload
+            # is unfinished): llama.cpp loads the first part and reads the later ones by name, so a
+            # half-shipped split can never run — and the runtime refuses an incomplete split after
+            # the download anyway. Offering it would dead-end the picker; skip it.
+        groups.append(HFFileGroup(label=_quant_label(stem), paths=tuple(p for _, p, _, _ in parts),
+                                  total_bytes=sum(s for _, _, s, _ in parts)))
     groups.sort(key=lambda g: g.total_bytes, reverse=True)
     return groups
 

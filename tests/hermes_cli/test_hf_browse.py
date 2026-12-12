@@ -53,6 +53,25 @@ def test_search_parses_hf_hits(monkeypatch):
     assert hits[1].gated is True  # HF 'auto'-gated counts as gated
 
 
+def test_repo_files_skips_incomplete_splits(monkeypatch):
+    """A split the repo only half-ships is never servable: llama.cpp reads every part by name and
+    the runtime refuses an incomplete split (staged_in require_complete). Offering it would let
+    the download finish and then dead-end, so the picker must skip the group entirely."""
+    canned = [
+        {"path": "Whole-Q4_K_M.gguf", "size": 17 * GIB},
+        # The exact shape seen on ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF after its December 7
+        # update: every quant lost its 00002 part, only 00001 remains.
+        {"path": "Model-IQ3_S-00001-of-00002.gguf", "size": 16 * GIB},
+        {"path": "Other-IQ3_XXS-00002-of-00002.gguf", "size": 11 * GIB},  # later part only
+        {"path": "Mixed-00001-of-00003.gguf", "size": 10 * GIB},
+        {"path": "Mixed-00003-of-00003.gguf", "size": 10 * GIB},
+    ]
+    monkeypatch.setattr("hermes_cli.local_runtime.hf_browse._get_json",
+                        lambda url: canned)
+    groups = repo_files("any/repo")
+    assert [(g.label, len(g.paths)) for g in groups] == [("Q4_K_M", 1)]
+
+
 def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
     canned = [
         {"path": "Qwen3.8-27B-Q4_K_M.gguf", "size": 17 * GIB},
