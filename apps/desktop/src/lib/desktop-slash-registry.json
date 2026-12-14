@@ -30,6 +30,7 @@
   "/exit": "terminal",
   "/fast": "advanced",
   "/footer": "terminal",
+  "/forget-approvals": null,
   "/fork": null,
   "/goal": null,
   "/handoff": null,
