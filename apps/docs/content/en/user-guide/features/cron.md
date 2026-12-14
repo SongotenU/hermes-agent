@@ -546,6 +546,21 @@ cron:
   failure_nudge_threshold: 3   # default; 0 disables the nudge
 ```
 
+Set `cron.auto_disable_after_failures` to make that review nudge an action: when a
+recurring job's failed-run streak reaches the threshold, the job is **paused** (not
+deleted) and the failure message for that run says the job was paused automatically
+and how to resume it (`hermes cron resume <job>`). A resumed job starts with a clean
+marker. The default is `0` (off), so nothing changes until you opt in. Transient
+causes with their own recovery ladders — a model that was unreachable, a locked
+session store, a provider quota window — never trip the auto-disable, so an outage
+cannot silently pause a healthy schedule. One-shot jobs and manual runs never trip
+it either.
+
+```yaml
+cron:
+  auto_disable_after_failures: 5   # default 0 = off
+```
+
 ### Automatic re-runs when the model was unreachable
 
 A recurring job whose run fails with a transient network or DNS error before
@@ -1084,6 +1099,34 @@ cron:
 ```
 
 Set `cleanup_timeout_seconds: 0` only to restore the legacy unbounded cleanup behavior.
+
+## Per-run token budget
+
+A hard cap on tokens a job may burn in ONE fire (prompt + completion, cumulative across the run's API calls; a resumed session's preloaded counters do not count). A run that crosses the cap is hard-interrupted and recorded as **failed** with a token-budget notice naming the cap — the same scheduler-side ladder as the inactivity watchdog, so it is never blamed on the model service and never retried on its own.
+
+```yaml
+# ~/.hermes/config.yaml
+cron:
+  max_tokens_per_run: 300000   # 0 = no cap (default)
+```
+
+Or set `HERMES_CRON_MAX_TOKENS`. The resolution order is: env var → config.yaml → no cap. This is the runaway-cost backstop for agent fleets: a looping job is stopped at the cap instead of quietly eating the day's budget.
+
+## Routine gate (skip when busy / too soon)
+
+Two opt-in guards stop routines from stacking or hammering. A refused occurrence is **consumed**, not queued — the tick already advanced the schedule (at-most-once semantics are untouched), the skip is logged, and the run's execution receipt is settled as failed with the gate reason.
+
+```yaml
+# ~/.hermes/config.yaml
+cron:
+  skip_when_busy: true        # skip a due run while this profile already has a cron run in flight
+  min_interval_seconds: 1800  # a recurring job may not fire again within 30 minutes of its last run
+```
+
+- **`skip_when_busy`** — the profile's cron runs become effectively serial: while any run is in flight, later due occurrences are skipped instead of queued. Delegated work and chat turns are never gated, only cron fires.
+- **`min_interval_seconds`** — guards hand-made `*/5`-style routines against themselves. One-shot jobs are never interval-gated.
+
+Env overrides: `HERMES_CRON_SKIP_WHEN_BUSY` (`1`/`true`/`yes`/`on`) and `HERMES_CRON_MIN_INTERVAL`. Both default off (`false` / `0`).
 
 ## Media send timeout
 
