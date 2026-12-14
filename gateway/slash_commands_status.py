@@ -725,7 +725,7 @@ class GatewayStatusCommandsMixin:
             if db is None:
                 return []
             from hermes_cli.budget import budget_snapshot, render_budget_line
-            snap = budget_snapshot(db)
+            snap = budget_snapshot(db.usage)
             return [render_budget_line(snap, markdown=True, keys_prefix="gateway.usage")]
         except Exception:
             return []
