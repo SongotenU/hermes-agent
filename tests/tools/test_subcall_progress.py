@@ -17,7 +17,7 @@ from agent.tool_executor import _ToolCallRef
 from tools import subcall_progress
 from tools.code_execution_rpc import _handle_rpc_request
 from tools.subcall_progress import make_agent_emitter
-from tools.thread_context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 
 
 def _dispatch_ok(tool_name, tool_args):

@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from tools import subagent_worktree
+from agent.subagents import worktree as subagent_worktree
 
 
 def _git(*args: str, cwd: Path) -> subprocess.CompletedProcess:
