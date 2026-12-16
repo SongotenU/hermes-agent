@@ -307,7 +307,9 @@ class TestGenerateSummaryTruncationGuard:
         c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
         c._last_summary_truncated_failure = True
         c._summary_failure_cooldown_until = 0
-        fake_llm.push_aux(Text("fine", finish_reason="stop"))
+        # Body kept above the fork degenerate gate's floor (upstream's "fine" placeholder is fine
+        # for the upstream gate, but the fork's gate would reject it as degenerate).
+        fake_llm.push_aux(Text("a full recap of the compacted conversation history", finish_reason="stop"))
         result = c._generate_summary(_msgs(2))
         assert result is not None
         assert c._last_summary_truncated_failure is False
