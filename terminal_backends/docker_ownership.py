@@ -307,7 +307,7 @@ def _open_regular(path: Path) -> BinaryIO | None:
     with ExitStack() as stack:
         parent = None
         for part in path.parts[:-1]:
-            parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)  # ty: ignore[missing-attribute] -- os.O_PATH is Linux-only; open_sandbox_media gates callers on sys.platform == "linux"
             stack.callback(os.close, parent)
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
