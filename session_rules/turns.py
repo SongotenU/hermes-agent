@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
 from session_rules.recovery import project_partial_batches
+from session_rules.steer_text import strip_steer_priority_trailer  # re-export: callers import it from here
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
@@ -244,6 +245,8 @@ def steer_marker_text(text: Any) -> Optional[str]:
     end = text.find(STEER_MARKER_CLOSE, start)
     if end == -1:
         return None
+    # NOTE: this returns the FULL inner text byte-stably — stored display identities hash it
+    # (conversation_store steer-sidecar identity digests), so no stripping may happen here.
     return text[start:end].strip() or None
 
 
@@ -253,8 +256,8 @@ def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:
     Rows written while the current-turn anchor sat on the steer (#132165) hold the turn's prompt in ``content``
     and the marker only in the ``api_content`` sidecar."""
     sidecar = message.get("api_content")
-    return steer_marker_text(flatten_message_text(message.get("content"))) or (
-        steer_marker_text(sidecar) if isinstance(sidecar, str) else None)
+    return strip_steer_priority_trailer(steer_marker_text(flatten_message_text(message.get("content")))) or (
+        strip_steer_priority_trailer(steer_marker_text(sidecar)) if isinstance(sidecar, str) else None)
 
 
 def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
