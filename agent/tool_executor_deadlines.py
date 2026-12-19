@@ -112,3 +112,29 @@ def _run_sync_with_deadline(fn, deadline_s: float | None, tool_name: str, callba
                 }
             )
             return None
+
+
+# Generous: slow-but-valid tool work must never be preempted by the batch guard.
+_DEFAULT_CONCURRENT_TOOL_TIMEOUT_S = 420.0
+
+
+def _resolve_concurrent_tool_timeout() -> float | None:
+    """Per-batch concurrent deadline: ``timeouts.tools.concurrent_batch`` wins,
+    ``HERMES_CONCURRENT_TOOL_TIMEOUT_S`` is the legacy bridge, ``0``/negative disables."""
+    from agent.deadline import resolve_timeout
+
+    return resolve_timeout(
+        "tools.concurrent_batch",
+        default=_DEFAULT_CONCURRENT_TOOL_TIMEOUT_S,
+        env_var="HERMES_CONCURRENT_TOOL_TIMEOUT_S",
+    )
+
+
+def _resolve_sequential_tool_timeout() -> float | None:
+    """Deadline for one sequential call: ``timeouts.tools.sequential_call``, else the
+    concurrent batch deadline so the two paths can't drift; ``0``/negative disables.
+    Deliberately NOT ``agent.deadline.run_bounded_sync``: both executors extend the
+    deadline while an approval prompt is open, which a fixed deadline can't express."""
+    from agent.deadline import resolve_timeout
+
+    return resolve_timeout("tools.sequential_call", default=_resolve_concurrent_tool_timeout())

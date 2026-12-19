@@ -146,8 +146,6 @@ def _budget_for_agent(agent) -> BudgetConfig:
 
 _MAX_TOOL_WORKERS = 8  # concurrent worker threads per batch
 _DEFAULT_IMAGE_PARALLEL_REQUESTS = 4
-# Generous: slow-but-valid tool work must never be preempted by the batch guard.
-_DEFAULT_CONCURRENT_TOOL_TIMEOUT_S = 420.0
 # Long enough for an approval round-trip, short enough that one wedged dispatch can't starve the batch.
 _START_ORDER_GATE_TIMEOUT_S = 120.0
 # Fallback only; the effective bound derives from approvals.timeout (_authorization_gate_lock_timeout).
@@ -198,20 +196,9 @@ def _parse_tool_arguments(raw_arguments: Any) -> tuple[dict, Optional[str]]:
     )
 
 
-def _resolve_concurrent_tool_timeout() -> float | None:
-    """Per-batch concurrent deadline: ``timeouts.tools.concurrent_batch`` wins,
-    ``HERMES_CONCURRENT_TOOL_TIMEOUT_S`` is the legacy bridge, ``0``/negative disables."""
-    from agent.deadline import resolve_timeout
-
-    return resolve_timeout(
-        "tools.concurrent_batch",
-        default=_DEFAULT_CONCURRENT_TOOL_TIMEOUT_S,
-        env_var="HERMES_CONCURRENT_TOOL_TIMEOUT_S",
-    )
-
-
 from agent.tool_executor_deadlines import (  # re-export: tools/registry.py imports _run_sync_with_deadline here
-    _resolve_callback_deadline, _run_sync_with_deadline, _run_with_deadline,
+    _DEFAULT_CONCURRENT_TOOL_TIMEOUT_S, _resolve_callback_deadline, _resolve_concurrent_tool_timeout,
+    _resolve_sequential_tool_timeout, _run_sync_with_deadline, _run_with_deadline,
 )
 
 
@@ -836,16 +823,6 @@ def _run_agent_tool_execution_middleware(
 
 # Sequential wait-loop poll cadence: /stop lands within ~1s even if the tool never polls is_interrupted().
 _SEQUENTIAL_INTERRUPT_POLL_SECONDS = 1.0
-
-
-def _resolve_sequential_tool_timeout() -> float | None:
-    """Deadline for one sequential call: ``timeouts.tools.sequential_call``, else the
-    concurrent batch deadline so the two paths can't drift; ``0``/negative disables.
-    Deliberately NOT ``agent.deadline.run_bounded_sync``: both executors extend the
-    deadline while an approval prompt is open, which a fixed deadline can't express."""
-    from agent.deadline import resolve_timeout
-
-    return resolve_timeout("tools.sequential_call", default=_resolve_concurrent_tool_timeout())
 
 
 # Tools whose call blocks on a long-running operation that supervises its own liveness: no generic

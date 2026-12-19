@@ -278,11 +278,6 @@ def _is_summary_access_or_quota_error(exc: Exception, verdict: Optional[Classifi
     )
 
 
-def _exc_status_code(exc: Exception) -> Any:
-    """HTTP status carried on the exception itself or on its ``response``."""
-    return getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
-
-
 # Carried-forward tail rows archive as rewind-style (active=0, compacted=0) so
 # they don't duplicate live copies in recall; never persisted (unknown column).
 _COMPACTION_TAIL_MARKER = "_compaction_tail"
