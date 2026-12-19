@@ -233,6 +233,12 @@ def _reg_portal(sp, _p, _h: CliHandlers) -> None:
     add_parser(sp)
 
 
+def _reg_seance(sp, _p, _h: CliHandlers) -> None:
+    from hermes_cli.seance_cli import add_parser
+
+    add_parser(sp)
+
+
 def _reg_kanban(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.kanban_parser import build_parser
 
@@ -530,6 +536,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("webhook",), _reg_webhook),
     SubcommandEntry(("peer",), _reg_peer),
     SubcommandEntry(("portal",), _reg_portal),
+    SubcommandEntry(("seance",), _reg_seance),
     SubcommandEntry(("kanban",), _reg_kanban),
     SubcommandEntry(("project",), _reg_project),
     SubcommandEntry(("hooks",), _reg_hooks),

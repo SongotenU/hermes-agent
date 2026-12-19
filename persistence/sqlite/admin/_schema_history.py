@@ -219,6 +219,16 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
         ('33 2026-11-15T12:00Z feat/prompt-cache-clock', (('+', 'prompt_cache_clock', 'transcript_revision'),)),
         # Explicit tri-state project membership (NULL=infer, ""=detached, "<id>"=assigned).
         ('34 2026-12-02T22:00Z fix/project-membership-sync', (('+', 'project_id', 'prompt_cache_clock'),)),
+        # Fork patch (compaction pipeline B1-B5/B9/B15): the summary metadata the fork records per
+        # compaction. Declared mid-definition in SCHEMA_SQL, so a store created by the fork carries
+        # it after compression_overload_streak; a store upgraded from an older snapshot still gets
+        # it appended at the end by _reconcile_columns, which reachable_physical_layouts covers.
+        # Sequenced after upstream's 34 (both releases have claimed "34"; upstream's number is
+        # kept and this fork event moves to 35 — the insertions have different predecessors, so
+        # the resulting declared order is the same either way).
+        ('35 2026-10-22T12:22Z 694446c838', (
+            ('+', 'compression_summary_meta', 'compression_overload_streak'),
+        )),
         ),
     ),
     "messages": _TableHistory(

@@ -8,6 +8,7 @@ observe → commit → project pipeline so the tool-result wire shape is produce
 
 from __future__ import annotations
 
+import asyncio
 import concurrent.futures
 import contextlib
 import importlib
@@ -207,6 +208,11 @@ def _resolve_concurrent_tool_timeout() -> float | None:
         default=_DEFAULT_CONCURRENT_TOOL_TIMEOUT_S,
         env_var="HERMES_CONCURRENT_TOOL_TIMEOUT_S",
     )
+
+
+from agent.tool_executor_deadlines import (  # re-export: tools/registry.py imports _run_sync_with_deadline here
+    _resolve_callback_deadline, _run_sync_with_deadline, _run_with_deadline,
+)
 
 
 def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, ahead: tuple = ()) -> bool:
@@ -652,6 +658,7 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         )
         return block_msg, (ref.args if modified_args is None else modified_args)
     except Exception:
+        logger.debug("pre_tool_call block hook dispatch failed", exc_info=True)
         return None, ref.args
 
 
@@ -724,9 +731,15 @@ def _dispatch_authorized_once(
     from tools.mcp.elicitation import bound_form_asker
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
+        # Transient sub-call progress: an execute_code dispatch installs the emitter its sandbox
+        # RPC threads (and session-kernel cell authorities) carry — see tools/subcall_progress.
+        from tools.subcall_progress import make_agent_emitter, reset_subcall_emitter, set_subcall_emitter
+        _subcall_token = set_subcall_emitter(make_agent_emitter(agent, ref.name)) if ref.name == "execute_code" else None
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
+            if _subcall_token is not None:
+                reset_subcall_emitter(_subcall_token)
             state.facts = facts()
 
 
@@ -1084,8 +1097,11 @@ def _commit_tool_result(
     project ``tool.completed``. ``land(row, subdir_hints, notices)`` replaces the append + flush (the row must be
     durable first); it gets the hints and plugin notices on the row, what rebuilding its content takes.
 
-    Blocked calls never ran, so they are neither guardrail-observed nor fed to the file-
-    mutation verifier; ``success_log_chars`` (sequential path) also logs the completion line.
+    Blocked calls never ran: they skip failure bookkeeping and the file-mutation verifier,
+    but their deterministic blocked result IS fed to the identical-call stall guard — a
+    model hammering the same denied call is exactly the loop worth breaking (DSH guard
+    invariant: blocked calls still count). ``success_log_chars`` (sequential path) also
+    logs the completion line.
     Returns ``(persisted_result, display_result, risk_metadata)`` (``display_result`` =
     pre-persist content for UI previews) or ``None`` when the flush failed (stop the batch).
     """
@@ -1099,6 +1115,13 @@ def _commit_tool_result(
         if not blocked:
             function_result = (guardrail or agent._append_guardrail_observation)(
                 function_name, function_args, function_result, failed=is_error, tool_call_id=tool_call_id)
+        else:
+            # Blocked calls never ran, but hammering the same denied call is exactly the loop
+            # worth breaking (DSH guard invariant): feed the deterministic blocked result into
+            # the identical-call stall guard — never into failure bookkeeping, never stubbed.
+            function_result = agent._observe_blocked_call(
+                function_name, function_args, function_result, tool_call_id=tool_call_id,
+            )
         if is_error:
             logger.warning("Tool %s returned error (%.2fs): %s", function_name, tool_duration, error_preview(function_result))
         elif success_log_chars is not None:

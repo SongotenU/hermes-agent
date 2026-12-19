@@ -1,3 +1,5 @@
 # Files outside persistence/ allowed to keep raw state.db access: path<TAB>reason.
 # A new line needs a persistence-owner review (see Making storage changes in the session storage guide).
 hermes_cli/backup_sqlite.py	integrity check of the emergency snapshot copy; stdlib-only so Desktop runs it without app imports
+hermes_state_approvals.py	fork approval-audit store: opens state.db through persistence.sqlite._schema helpers and writes the approval_events audit rows; persistence-layer contract pending
+agent/seance.py	fork read-only session viewer: SELECT on sessions/messages from state.db; no persistence contract verb for cross-table replay yet
