@@ -755,6 +755,8 @@ function sendUnpin(id: string, intent: PinIntent): void {
         // The chat is gone on the profile it was unpinned in: nothing is left to unpin.
         settleIntent(id, intent.rev, scope, generation)
       } else if (generation === scopeGeneration && inflight.get(id) === intent.rev) {
+        // Fork: log failures so a dropped unpin is diagnosable instead of silently swallowed.
+        console.warn('[session-pin-sync] unpin failed for', id, 'profile:', intent.profile ?? row?.profile ?? profileFor(id), error)
         inflight.delete(id) // the next reconcile sends it again
       }
     }

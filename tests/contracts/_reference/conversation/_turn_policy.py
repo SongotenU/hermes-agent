@@ -64,6 +64,11 @@ def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
     return turns.sidecar_steer_text(message)
 
 
+def strip_steer_priority_trailer(inner: Optional[str]) -> Optional[str]:
+    """Fork (STEER_PRIORITY_NOTE): strip the delivery-time trailer from the user's words (``turns.strip_steer_priority_trailer``)."""
+    return turns.strip_steer_priority_trailer(inner)
+
+
 def user_originated_turn_view(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     result: Optional[dict[str, Any]] = turns.user_originated_turn_view(message)
     return result
@@ -158,7 +163,9 @@ def _canonical_replayed_user(message: Mapping[str, Any]) -> tuple[Any, bool]:
     if message.get("role") != "user":
         return None, False
     if (steer := sidecar_steer_text(message)) is not None:
-        return steer, False
+        # Fork (STEER_PRIORITY_NOTE): the trailer is meta-guidance, not the user's words — mirror the
+        # real implementation's stripped canonical content (replayed_user._canonical_replayed_user_content).
+        return turns.strip_steer_priority_trailer(steer) or steer, False
     handoff, live = split_user_originated_turn(message)
     composite = handoff is not None and live is not None
     return (live.get("content") if composite and live is not None else message.get("content")), composite
