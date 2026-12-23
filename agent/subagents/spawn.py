@@ -787,11 +787,35 @@ def delegate_task(
                "images": images, "background": background, "credentials_cfg": credentials_cfg}
     return admit(parent_agent, request_id, payload, lambda admission: _spawn(
         goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-        credentials_cfg, admission))
+        credentials_cfg, admission, isolation=isolation, resume=resume, mode=mode))
+
+
+def _delegation_v2_gate(
+    cfg: dict[str, Any], creds: dict[str, Any], parent_agent, mode: str, resume: Optional[str],
+) -> Optional[str]:
+    """Delegation v2 config gates: resume/fork enablement + fork prompt-cache support.
+
+    Returns the refusal text, or None when the spawn may proceed (a non-empty ``resume``
+    then still hands off to :func:`_resume_child_session`).
+    """
+    if resume and not bool(cfg.get("resume_enabled", True)):
+        return "Subagent resume is disabled (delegation.resume_enabled=false)."
+    if mode == "fork" and not bool(cfg.get("fork_enabled", False)):
+        return ("Fork mode is disabled (delegation.fork_enabled=false). "
+                "Enable it in config.yaml to use context-sharing delegation.")
+    if mode == "fork":
+        parent_provider = (creds.get("provider") or getattr(parent_agent, "provider", "") or "").lower()
+        cache_providers = set(cfg.get("fork_cache_providers", ["anthropic", "openai", "google"]))
+        if parent_provider not in cache_providers:
+            return (f"Fork mode requires a provider with prompt caching. "
+                    f"Current provider: {parent_provider}. "
+                    f"Use mode='fresh' instead, or add '{parent_provider}' to "
+                    f"delegation.fork_cache_providers in config.yaml.")
+    return None
 
 
 def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-           credentials_cfg, admission) -> str:
+           credentials_cfg, admission, *, isolation=None, resume=None, mode=None) -> str:
     """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
     claim, or None without a request id)."""
     top_role = _normalize_role(role)
@@ -836,18 +860,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         return tool_error(str(exc))
 
     # ── Delegation v2: config gates + resume dispatch ──
-    _resume_enabled = bool(cfg.get("resume_enabled", True))
-    _fork_enabled = bool(cfg.get("fork_enabled", False))
-
-    if resume and not _resume_enabled:
-        return tool_error(
-            "Subagent resume is disabled (delegation.resume_enabled=false)."
-        )
-    if effective_mode == "fork" and not _fork_enabled:
-        return tool_error(
-            "Fork mode is disabled (delegation.fork_enabled=false). "
-            "Enable it in config.yaml to use context-sharing delegation."
-        )
+    if _v2_error := _delegation_v2_gate(cfg, creds, parent_agent, effective_mode, resume):
+        return tool_error(_v2_error)
 
     # Resume path: load a completed subagent's session and continue it.
     if resume:
@@ -864,22 +878,6 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
             effective_max_iter=default_max_iter,
             context=context,
         )
-
-    # Fork-mode: validate provider supports prompt caching.
-    if effective_mode == "fork":
-        _parent_provider = (
-            creds.get("provider") or getattr(parent_agent, "provider", "") or ""
-        ).lower()
-        _cache_providers = set(
-            cfg.get("fork_cache_providers", ["anthropic", "openai", "google"])
-        )
-        if _parent_provider not in _cache_providers:
-            return tool_error(
-                f"Fork mode requires a provider with prompt caching. "
-                f"Current provider: {_parent_provider}. "
-                f"Use mode='fresh' instead, or add '{_parent_provider}' to "
-                f"delegation.fork_cache_providers in config.yaml."
-            )
 
     # Normalize to task list
     max_children = _get_max_concurrent_children()

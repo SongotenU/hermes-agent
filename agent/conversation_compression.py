@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from agent import compression_lock_attestation
-
 # NOTE: the steer helpers are defined locally below (upstream's local defs shadow any import);
 # agent/conversation_compression_steer.py keeps the fork's marker/trailer utilities for other modules.
 

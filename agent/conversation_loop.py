@@ -1446,10 +1446,7 @@ class _LoopState:
     # is set ONLY if it becomes the final response (#65919).
     _pending_verification_response: Any = None
     _pending_verification_response_previewed: bool = False
-    # Diminishing-returns continuation budget (Claude Code tokenBudget.ts port):
-    # per-turn completion tokens + continuation nudges; owned by the turn loop,
-    # consumed by the continuation hooks (length-continuation, codex incomplete,
-    # ack continuations).
+    # Diminishing-returns continuation budget (Claude Code tokenBudget.ts port): per-turn completion tokens + nudges.
     turn_completion_tokens: int = 0
     continuation_tracker: Any = None
     # MoA guidance retained across a pre-API compression, rebased next iteration (no second fan-out).

@@ -17,7 +17,6 @@ import importlib
 import logging
 import os
 import threading
-import uuid
 from copy import deepcopy
 from typing import Any, Callable, Iterable, Optional
 
@@ -53,10 +52,13 @@ from approval.floors import (
 )
 from approval.gateway_wait import _await_gateway_decision
 from approval import preapproved
+from approval.gate_extras import (
+    _ApprovalAudit, _delegation_policy_block, _set_session_yolo, _yolo_active, disable_session_yolo,
+    enable_session_yolo, forget_all_approval_grants,
+)
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
-from hermes_state_approvals import record_mode_event
 
 logger = logging.getLogger(__name__)
 
@@ -391,31 +393,6 @@ def _release_permission_mode_dependents(session_key: str) -> None:
         logger.debug("Failed to release permission-mode dependent resources for %s", session_key, exc_info=True)
 
 
-def _set_session_yolo(session_key: str, enabled: bool, *, audit: bool = True) -> None:
-    if not session_key:
-        return
-    with _lock:
-        was_enabled = session_key in _session_yolo
-        (_session_yolo.add if enabled else _session_yolo.discard)(session_key)
-    _release_permission_mode_dependents(session_key)
-    if audit and was_enabled != bool(enabled):
-        record_mode_event(mode="yolo_on" if enabled else "yolo_off", surface="session")
-
-
-def enable_session_yolo(session_key: str, *, audit: bool = True) -> None:
-    """Enable YOLO bypass for a single session key (refused under a managed approvals.max_mode cap).
-
-    ``audit=False`` is for a key MOVE (compression rotation / branch), where the policy does
-    not change: the old key's off + the new key's on would read as a spurious revoke."""
-    if approval_context.session_yolo_allowed():
-        _set_session_yolo(session_key, True, audit=audit)
-
-
-def disable_session_yolo(session_key: str, *, audit: bool = True) -> None:
-    """Disable YOLO bypass for a single session key."""
-    _set_session_yolo(session_key, False, audit=audit)
-
-
 def clear_session(session_key: str) -> None:
     """Remove all approval and yolo state for a given session."""
     if not session_key:
@@ -469,16 +446,6 @@ def _bypass_honoured(approval_mode: str) -> bool:
     if preapproved.is_active(get_current_session_key()):
         return False
     return _yolo_active() or approval_mode == "off"
-
-
-def _yolo_active() -> bool:
-    """CLI ``--yolo`` (process-scoped, frozen at import) or gateway ``/yolo``
-    (session-scoped; a managed ``approvals.max_mode`` cap keeps an armed bypass inert).
-    Hardline / deny-rule floors run BEFORE this everywhere."""
-    if _YOLO_MODE_FROZEN or (is_current_session_yolo_enabled() and approval_context.session_yolo_allowed()):
-        return True
-    from gateway.session_finite import unattended_turn
-    return unattended_turn()
 
 
 def _permanent_set() -> set:
@@ -843,36 +810,6 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
         logger.warning("Could not save allowlist: %s", e)
         return False
     return True
-
-
-# --- Forget standing approvals (oh-my-pi ``/forget-approvals`` parity) ----------------
-
-def forget_all_approval_grants(session_key: str | None = None) -> dict[str, int]:
-    """Revoke BOTH standing-approval tiers for ``session_key`` (default: current).
-
-    Clears this session's grants and every persisted ``always`` pattern — the
-    in-memory governing set AND ``command_allowlist`` in config.yaml, which
-    ``save_permanent_allowlist`` deliberately only ever ADDS to. An explicit
-    user command is the one sanctioned removal path (operator parity: hand-editing
-    the list). Returns the number revoked per tier. YOLO is untouched.
-    """
-    key = session_key or get_current_session_key("default")
-    with _lock:
-        session_removed = len(_session_approved.pop(key, set()) or set())
-        permanent = _permanent_set()
-        permanent_removed = len(permanent)
-        permanent.clear()
-        _permanent_baseline_by_home[_baseline_key()] = set()
-    if permanent_removed:
-        try:
-            from hermes_cli.config import load_config, save_config
-            config = load_config()
-            if config.get("command_allowlist"):
-                config["command_allowlist"] = []
-                save_config(config)
-        except Exception:  # config layer must not make the revoke fail; traceback for the log
-            logger.exception("forget-approvals: could not rewrite command_allowlist")
-    return {"session": session_removed, "permanent": permanent_removed}
 
 
 # --- Bypass check (yolo / mode=off) ---------------------------------------------------------------------------------
@@ -1351,52 +1288,6 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     }, True
 
 
-class _ApprovalAudit:
-    """Durable asked/decided pair for one human approval gate (state.db ``approval_events``).
-
-    One fresh ``request_id`` pairs the events; turn/tool-call/session ids come from the
-    approval observability context at write time. Best-effort — a failed append never
-    blocks or alters the decision (audit is observability; the gate is safety-critical).
-    Pending-queue asks (deferred /approve review) are not audited: their decision arrives
-    on a later turn with no frame here to pair with. See ``hermes_state_approvals``.
-    """
-
-    def __init__(self, *, description: str, pattern_key: str) -> None:
-        self.request_id = uuid.uuid4().hex
-        self.description = description
-        self.pattern_key = pattern_key
-        self._asked = False
-        self._decided = False
-
-    def asked(self, surface: str) -> None:
-        """Record the ask once, at the point a human-facing prompt is about to happen."""
-        if self._asked:
-            return
-        self._asked = True
-        self._write(event="asked", surface=surface)
-
-    def decided(self, outcome: str, choice: str = "") -> None:
-        """Record the decision once (grants and denials both flow through here)."""
-        if self._decided:
-            return
-        self._decided = True
-        self._write(event="decided", outcome=outcome, choice=choice)
-
-    def _write(self, *, event: str, surface: str = "", outcome: str = "", choice: str = "") -> None:
-        try:
-            from hermes_state_approvals import record_approval_event
-
-            obs = approval_context.get_observability_context()
-            record_approval_event(
-                session_id=obs["session_id"], request_id=self.request_id, event=event,
-                outcome=outcome or None, choice=choice or None, surface=surface,
-                pattern_key=self.pattern_key, turn_id=obs["turn_id"],
-                tool_call_id=obs["tool_call_id"], detail=self.description,
-            )
-        except Exception:
-            logger.debug("Approval audit write failed (event=%s)", event, exc_info=True)
-
-
 def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **ask) -> dict:
     """The shared decision point every gate reaches once a human would be asked: a detached fork
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
@@ -1666,27 +1557,6 @@ def _presence(approval_callback=None) -> tuple:
         # — resolve from approvals.unattended_mode, never a pending no one can answer.
         is_ask = False
     return approval_callback, is_cli, is_gateway, is_ask
-
-
-def _delegation_policy_block(description: str, pattern_key: str, pattern_keys: list[str]) -> Optional[dict]:
-    """Settle a delegated child's gate from ``delegation.subagent_approval`` before any prompt.
-
-    Only subagent-originated gates (an approval-origin label is bound) are affected; a session's
-    own approvals keep the surface's normal flow. ``deny``/``approve`` never notify the user;
-    unset/``inherit`` returns None and the caller proceeds to ``_human_decision``.
-    """
-    origin = approval_context.get_approval_origin()
-    policy = approval_context.subagent_approval_policy() if origin else ""
-    if policy == "approve":
-        logger.info("Delegation policy auto-approved a subagent command (%s): %s", origin, description)
-        return _approved()
-    if policy == "deny":
-        return _denied(
-            "BLOCKED: " + description + " was denied by delegation policy "
-            "(delegation.subagent_approval: deny). Find an alternative approach that avoids this action.",
-            pattern_key=pattern_key, description=description, outcome="denied",
-        )
-    return None
 
 
 def _run_approval_gate(
