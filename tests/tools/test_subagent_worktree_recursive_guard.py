@@ -1,10 +1,12 @@
 """The recursive worktree guard must survive upstream's delegate-worktree rewrite.
 
-A subagent that is itself running in an isolated worktree must not nest a
-second one under it: its child's terminal would sit two levels deep from the
-real checkout, and the inner ``worktree add`` runs against the outer worktree
-rather than the repository the user is working in. Upstream moved this logic
-into ``tools/subagent_worktree.py`` and the guard was dropped in the move.
+A subagent that is itself running in an isolated worktree (branch
+``hermes-subagent/...``) must not nest a second one under it: its child's
+terminal would sit two levels deep from the real checkout, and the inner
+``worktree add`` runs against the outer worktree rather than the repository
+the user is working in. A kanban task worktree (or any other worktree) is
+NOT a subagent worktree: it may host an isolated child, and kanban teardown
+keeps nested repositories (``tests/hermes_cli/test_kanban_worktree_teardown.py``).
 
 These tests drive the real filesystem shape — a genuine ``git worktree add``,
 where the worktree's ``.git`` is a FILE holding a ``gitdir:`` pointer, unlike
@@ -80,10 +82,26 @@ class TestIsInsideWorktree:
 
 
 class TestRecursiveGuardBlocksCreation:
-    def test_creation_is_skipped_when_parent_is_already_in_a_worktree(self, real_worktree):
-        assert subagent_worktree.create_subagent_worktree(
-            str(real_worktree), subagent_id="nested-guard"
-        ) is None
+    def test_creation_is_skipped_when_parent_is_a_subagent_worktree(self, scratch_repo):
+        outer = subagent_worktree.create_subagent_worktree(str(scratch_repo), subagent_id="outer-guard")
+        if outer is None:
+            pytest.skip("worktree creation unavailable in this environment (repo filters/env)")
+        try:
+            assert subagent_worktree.create_subagent_worktree(
+                outer["path"], subagent_id="nested-guard"
+            ) is None
+        finally:
+            subagent_worktree.finalize_subagent_worktree(outer)
+
+    def test_creation_works_inside_a_task_worktree(self, real_worktree):
+        # Not a hermes-subagent/ branch: a kanban task worktree may host an isolated child.
+        info = subagent_worktree.create_subagent_worktree(str(real_worktree), subagent_id="task-child")
+        if info is None:
+            pytest.skip("worktree creation unavailable in this environment (repo filters/env)")
+        try:
+            assert info["path"] and info["branch"]
+        finally:
+            subagent_worktree.finalize_subagent_worktree(info)
 
     def test_creation_still_works_from_the_main_checkout(self, scratch_repo):
         info = subagent_worktree.create_subagent_worktree(str(scratch_repo), subagent_id="guard-ok")

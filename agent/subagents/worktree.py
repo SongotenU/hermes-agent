@@ -105,8 +105,12 @@ def _ensure_gitignore_entry(repo_root: str) -> None:
 def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[str] = None) -> Optional[dict[str, str]]:
     """Create an isolated worktree for one child; None (silent downgrade) outside git/on failure."""
     if parent_cwd and is_inside_worktree(parent_cwd):
-        logger.debug("subagent worktree: parent already inside a worktree, recursive guard — skipping")
-        return None
+        # Recursive guard: a subagent's OWN worktree must not nest another. A kanban task worktree (or any
+        # other worktree) may host an isolated child — kanban teardown keeps nested repositories.
+        parent_branch = (_run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=parent_cwd).stdout or "").strip()
+        if parent_branch.startswith("hermes-subagent/"):
+            logger.debug("subagent worktree: parent is a subagent worktree, recursive guard — skipping")
+            return None
     repo_root = resolve_repo_root(parent_cwd)
     if not repo_root:
         return None
