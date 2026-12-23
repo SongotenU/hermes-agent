@@ -52,6 +52,10 @@ from approval.floors import (
 )
 from approval.gateway_wait import _await_gateway_decision
 from approval import preapproved
+from approval.gate_extras import (
+    _ApprovalAudit, _delegation_policy_block, _set_session_yolo, _yolo_active, disable_session_yolo,
+    enable_session_yolo, forget_all_approval_grants,
+)
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -394,24 +398,6 @@ def _release_permission_mode_dependents(session_key: str) -> None:
         logger.debug("Failed to release permission-mode dependent resources for %s", session_key, exc_info=True)
 
 
-def _set_session_yolo(session_key: str, enabled: bool) -> None:
-    if not session_key:
-        return
-    with _lock:
-        (_session_yolo.add if enabled else _session_yolo.discard)(session_key)
-    _release_permission_mode_dependents(session_key)
-
-
-def enable_session_yolo(session_key: str) -> None:
-    """Enable YOLO bypass for a single session key."""
-    _set_session_yolo(session_key, True)
-
-
-def disable_session_yolo(session_key: str) -> None:
-    """Disable YOLO bypass for a single session key."""
-    _set_session_yolo(session_key, False)
-
-
 def clear_session(session_key: str) -> None:
     """Remove all approval and yolo state for a given session."""
     if not session_key:
@@ -465,15 +451,6 @@ def _bypass_honoured(approval_mode: str) -> bool:
     if preapproved.is_active(get_current_session_key()):
         return False
     return _yolo_active() or approval_mode == "off"
-
-
-def _yolo_active() -> bool:
-    """CLI ``--yolo`` (process-scoped, frozen at import) or gateway ``/yolo``
-    (session-scoped). Hardline / deny-rule floors run BEFORE this everywhere."""
-    if _YOLO_MODE_FROZEN or is_current_session_yolo_enabled():
-        return True
-    from gateway.session_finite import unattended_turn
-    return unattended_turn()
 
 
 def _permanent_set() -> set:
@@ -835,7 +812,7 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
         if not saved and grants and not require_written:
             with _lock:
                 _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
-        logger.warning("Could not save allowlist: %s", e)
+        logger.warning("Could not save allowlist: %s", e, exc_info=True)
         return False
     return True
 
@@ -1424,6 +1401,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
              else "smart_escalated" if smart
              else None if approval_context._get_approval_mode() == "smart" else "manual")
     why_text = prompt_reason(layer, pending=description, **(why() if why else {})) if layer else None
+    audit = _ApprovalAudit(description=description, pattern_key=pattern_key)
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1431,9 +1409,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             breaker = _denial_breaker_addendum(session_key)
         deny_reason = fmt.pop("deny_reason", None)
         extra = {"deny_reason": deny_reason} if "reason" in fmt else {}
-        return _denied(template.format(description=description, breaker=breaker, **fmt),
-                       pattern_key=pattern_key, description=description,
-                       outcome=outcome, noun=spec.noun, **extra)
+        result = _denied(template.format(description=description, breaker=breaker, **fmt),
+                         pattern_key=pattern_key, description=description,
+                         outcome=outcome, noun=spec.noun, **extra)
+        audit.decided(outcome)
+        return result
 
     def grant(choice: str, include=None) -> dict:
         # Consent is an allow-list, not a deny-list: normalize the answer, then refuse anything
@@ -1454,6 +1434,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             choice = "session"  # an older client or typed `always` never writes the durable tier
         if not one_shot:
             _persist_choice(session_key, choice, pattern_keys)
+        audit.decided("approved", choice)
         if spec.user_approved:
             return _kept_jobs(_user_approved(session_key, description), jobs, include)
         return _kept_jobs(_approved(), jobs, include)
@@ -1466,8 +1447,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         )
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
         if denied is not None:
+            audit.asked("transport")
+            audit.decided(str(denied.get("outcome") or "denied"))
             return denied
         if choice is not None:
+            audit.asked("transport")
             if choice == "deny":
                 _record_denial(session_key)
                 return deny(spec.transport_denied, "denied")
@@ -1476,8 +1460,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Gateway/async approval: block the agent thread until /approve or /deny, mirroring the CLI's synchronous input()
     # flow. The agent never sees "approval_required" here — it gets output or a definitive BLOCKED.
     if is_gateway or is_ask:
-        # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
-        # command still executes after approval and persistence keys off pattern_key.
+        # Redacted copies for user-visible rendering only; the raw command still executes after approval.
         display_command = redact_approval_display(command)
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
@@ -1495,10 +1478,12 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             data.update(rule_proposal_field(pattern_keys, allow_permanent=allow_permanent, kind=spec.noun))
             # Neither a once-only answer nor a card read from another account record shares a parallel call's prompt;
             # nor does a job card (two cards naming one job can list different jobs: a follower would adopt the other's ticks).
+            audit.asked("gateway" if is_gateway else "ask")
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway",
                                                coalesce=not once_only and kind == "command",
                                                identity=command + (effect.decision_scope() if effect else ""))
             if decision.get("notify_failed"):
+                audit.decided("notify_failed")
                 return _denied(spec.notify_failed, pattern_key=pattern_key,
                                description=description, outcome="notify_failed", noun=spec.noun)
             # Consent contract: silence is NOT consent, and an explicit deny is a hard
@@ -1529,6 +1514,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         ):
             if not spec.pending_keys:
                 display_command, display_description = command, description
+            # Not audited: the pending queue defers the ask to a later /approve turn with no
+            # decision frame here to pair with (see _ApprovalAudit).
             return _pending_result(
                 spec, session_key, command=display_command, description=display_description, pattern_key=pattern_key,
                 pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
@@ -1542,6 +1529,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         prompt_description = redact_approval_display(description)
     hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
+    audit.asked("cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied,
@@ -1871,6 +1859,9 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if machine_id := current_machine_id():
         description = f"[machine: {machine_id}] {description}"
     # One combined prompt; a session/always answer persists every key in it.
+    policy_block = _delegation_policy_block(description, keys[0], keys)
+    if policy_block is not None:
+        return policy_block
     return _human_decision(
         _COMMAND_GATE, command=command, description=description,
         pattern_key=keys[0], pattern_keys=keys,
@@ -1986,6 +1977,9 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
     # display; the raw code is what gets assessed and run.
     from agent.redact import redact_approval_display
+    policy_block = _delegation_policy_block(description, pattern_key, [pattern_key])
+    if policy_block is not None:
+        return policy_block
     return _human_decision(
         gate_spec, command=command, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,

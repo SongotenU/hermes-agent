@@ -29,7 +29,12 @@ from agent.skill_utils import (
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list,
+    skill_matches_platform, skill_matches_platform_list, skill_model_invocable,
+)
+from agent.prompt_builder_context_files import (
+    _CONTEXT_FILE_CANDIDATES, _ContextCandidate, _agents_md_candidates, _agents_md_directory_chain,
+    _claude_md_candidates, _context_cwd_path, _cursorrules_candidates, _hermes_md_candidates,
+    _project_context_suppressed, discover_context_files,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
@@ -607,6 +612,14 @@ GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
 # distrust, so a bare "User guidance:" line gets refused. STEER_CHANNEL_NOTE says to trust THIS marker only
 # (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions). STEER_MARKER_OPEN
 # and STEER_MARKER_CLOSE are imported above from session_rules.turns, so storage can read a steer row's words.
+# Delivery-time priority trailer (fork, ported from xai-org/grok-build's interjection framing,
+# UNFINISHED_TASKS_REMINDER): a mid-turn steer can be silently skipped while the model finishes the
+# old task — the trailer orders the reply first and the resumption after. Ships inside the trusted
+# envelope on every steer; kept short.
+STEER_PRIORITY_NOTE = (
+    "If the user is asking for a response, address the user first. "
+    "After replying, complete any unfinished tasks from previous turns."
+)
 # Text after the "[" that opens one of Hermes' own control frames (the steer marker above, the compaction
 # handoff and its fallbacks, runtime/system notes, agent.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
 # agent.title_generator._MACHINE_PREFIXES). Consumers that republish model output as role=user text
@@ -620,7 +633,7 @@ CONTROL_FRAME_OPENERS = (
 
 def format_steer_marker(steer_text: str) -> str:
     """Wrap a mid-turn steer in the self-describing marker (see note above)."""
-    return f"\n\n{STEER_MARKER_OPEN}\n{steer_text}\n{STEER_MARKER_CLOSE}"
+    return f"\n\n{STEER_MARKER_OPEN}\n{steer_text}\n{STEER_PRIORITY_NOTE}\n{STEER_MARKER_CLOSE}"
 
 
 STEER_DISPLAY_KIND = "steer"
@@ -1143,7 +1156,8 @@ _FIRST_INDEX_BUILD = threading.Event()
 _BOOT_HEADER_LIMIT = 512
 _BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
-# duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
+# duplicate-name resolution; v5 stores descriptions clipped at a word boundary and adds
+# ``model_invocable`` (invocation-surface gate); v7 stores ``platforms`` as the
 # matcher reads it; v8 adds ``environments``. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
 _SKILLS_SNAPSHOT_VERSION = 8
@@ -1252,6 +1266,7 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
         "requires_apps": frontmatter_str_list(frontmatter, "requires_apps"),
         # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
         "environments": [str(e) for e in frontmatter_list(frontmatter, "environments")],
+        "model_invocable": skill_model_invocable(frontmatter),
     }
     return entry
 
@@ -1360,6 +1375,8 @@ def _plugin_skill_prompt_rows(
             if not (skill_matches_platform(frontmatter) and skill_matches_environment(frontmatter)
                     and skill_matches_apps(frontmatter)):
                 continue
+            if not skill_model_invocable(frontmatter):
+                continue
             if not _skill_should_show(extract_skill_conditions(frontmatter), available_tools,
                                       available_toolsets, session_platform):
                 continue
@@ -1449,6 +1466,45 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
 # Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
 # parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
 _ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
+
+
+def _skill_usage_signature():
+    """Usage-sidecar signature for the index cache key (None when unavailable)."""
+    try:
+        from tools.skill_usage import usage_file_signature
+        return usage_file_signature()
+    except Exception:
+        logger.debug("skill usage signature unavailable", exc_info=True)
+        return None
+
+
+def _unverified_agent_skill_names() -> set[str]:
+    """Names of agent-made skills with no proof line and no recorded use yet."""
+    try:
+        from tools.skill_usage import is_unverified_agent_skill, load_usage
+        usage = load_usage()
+    except Exception:
+        logger.debug("skill usage read failed; no unverified labels this build", exc_info=True)
+        return set()
+    return {name for name, record in usage.items() if is_unverified_agent_skill(record)}
+
+
+def _apply_unverified_labels(skills_by_category: dict[str, list[tuple[str, str]]],
+                             unverified: set[str]) -> None:
+    """Append the unverified marker to those skills' index rows, in place.
+
+    Mercury labels a self-made skill "unverified until used again"; Hermes only knows
+    provenance for agent-created records, so the label rides the description the model reads
+    and disappears on the first recorded use or an explicit ``verified`` proof line.
+    """
+    if not unverified:
+        return
+    marker = "[unverified — agent-made, not yet used again]"
+    for category, entries in skills_by_category.items():
+        skills_by_category[category] = [
+            (name, f"{desc} {marker}" if desc else marker) if name in unverified else (name, desc)
+            for name, desc in entries
+        ]
 
 
 def _render_skills_index(
@@ -1553,6 +1609,7 @@ def _build_skills_system_prompt_inner(
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
         tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
+        _skill_usage_signature(),
     )
     # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
     # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
@@ -1629,7 +1686,8 @@ def _build_skills_system_prompt_inner(
 
     loadable, _revoked = split_revoked([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
-         "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
+         "visible": ok and matches_environment(entry) and entry.get("model_invocable", True)
+         and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
         for entry, ok in rows], skills_dir.parent)
     visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
@@ -1641,6 +1699,7 @@ def _build_skills_system_prompt_inner(
         if name not in listed:
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
+    _apply_unverified_labels(skills_by_category, _unverified_agent_skill_names())
     if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {
@@ -1795,121 +1854,6 @@ def _context_section(content: str, label: str, warn_name: str, path: Path, conte
     """Threat-scan *content*, render it as ``## <label>``, cap it to the budget (*warn_name* labels warnings)."""
     body = f"## {label}\n\n{_scan_context_content(content, label)}"
     return _truncate_content(body, warn_name, context_length=context_length, read_path=str(path))
-
-
-def _project_root(cwd_path: Path, directory: Optional[Path] = None) -> Path:
-    """Containment root for a project context file found in *directory* (default: the cwd): the git root, else
-    the cwd; a root at or above ``$HOME`` narrows to *directory* (``subdirectory_hints._containment_root``)."""
-    from agent.subdirectory_hints import _containment_root  # late import: that module imports this one
-    return _containment_root(_find_git_root(cwd_path) or cwd_path.resolve(), (directory or cwd_path).resolve())
-
-
-# ``(label, path, content)``; content None = refused by containment (``_read_context_file``).
-_ContextCandidate = tuple[str, Path, Optional[str]]
-
-
-def _hermes_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
-    """.hermes.md / HERMES.md — nearest match walking up to the git root."""
-    path = _find_hermes_md(cwd_path)
-    if path is None:
-        return []
-    label = str(path.relative_to(cwd_path)) if path.is_relative_to(cwd_path) else path.name
-    return [(label, path, _read_context_file(path, _project_root(cwd_path, path.parent)))]
-
-
-def _agents_md_directory_chain(cwd_path: Path) -> list[Path]:
-    """Directories to check for AGENTS.md: git root first, cwd last (deeper = precedence); cwd only without a root."""
-    current = cwd_path.resolve()
-    root = _find_git_root(current)
-    if root is None or root == current or not current.is_relative_to(root):
-        return [current]
-    parts = current.relative_to(root).parts
-    return [root] + [root.joinpath(*parts[: i + 1]) for i in range(len(parts))]
-
-
-def _agents_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
-    """AGENTS.md chain from git root down to cwd; per directory the first NON-EMPTY of ``AGENTS.override.md`` /
-    ``AGENTS.md`` / ``agents.md`` wins (empty or unreadable files are listed but fall through)."""
-    cwd_resolved = cwd_path.resolve()
-    found: list[_ContextCandidate] = []
-    for directory in _agents_md_directory_chain(cwd_resolved):
-        root = _project_root(cwd_resolved, directory)
-        for name in ("AGENTS.override.md", "AGENTS.md", "agents.md"):
-            candidate = directory / name
-            if not _exists_or_denied(candidate):
-                continue
-            content = _read_context_file(candidate, root)
-            label = name if directory == cwd_resolved else os.path.relpath(candidate, cwd_resolved)
-            found.append((label, candidate, content))
-            if content:
-                break  # first name match wins per directory
-    return found
-
-
-def _claude_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
-    """CLAUDE.md / claude.md — cwd only, first non-empty wins."""
-    root = _project_root(cwd_path)
-    found: list[_ContextCandidate] = []
-    for name in ("CLAUDE.md", "claude.md"):
-        candidate = cwd_path / name
-        if not _exists_or_denied(candidate):
-            continue
-        content = _read_context_file(candidate, root)
-        found.append((name, candidate, content))
-        if content:
-            break
-    return found
-
-
-def _cursorrules_candidates(cwd_path: Path) -> list[_ContextCandidate]:
-    """.cursorrules + .cursor/rules/*.mdc — cwd only; every non-empty file is concatenated."""
-    candidates: list[tuple[str, Path]] = [(".cursorrules", cwd_path / ".cursorrules")]
-    cursor_rules_dir = cwd_path / ".cursor" / "rules"
-    if _is_dir_or_denied(cursor_rules_dir):
-        candidates += [(f".cursor/rules/{f.name}", f) for f in sorted(cursor_rules_dir.glob("*.mdc"))]
-    root = _project_root(cwd_path)
-    return [(label, path, _read_context_file(path, root)) for label, path in candidates if _exists_or_denied(path)]
-
-
-# Project-context types in priority order: the first type with any non-empty file wins, later types are
-# shadowed. Both the prompt build (loaders below) and the /context manifest
-# (``agent/context_file_sources.py``) enumerate files through these finders, so the two cannot drift.
-_CONTEXT_FILE_CANDIDATES = {
-    "hermes_md": _hermes_md_candidates,
-    "agents_md": _agents_md_candidates,
-    "claude_md": _claude_md_candidates,
-    "cursorrules": _cursorrules_candidates,
-}
-
-
-def discover_context_files(cwd_path: Path) -> list[tuple[str, str, Path, Optional[str]]]:
-    """Every project-context file on disk as ``(kind, label, path, content)`` in priority order.
-    ``content == ""`` means empty or unreadable, ``None`` refused by containment; neither is ever loaded."""
-    return [(kind, label, path, content)
-            for kind, finder in _CONTEXT_FILE_CANDIDATES.items() for label, path, content in finder(cwd_path)]
-
-
-def _context_cwd_path(cwd: Optional[str]) -> Optional[Path]:
-    """Resolved discovery root, or None when the launch dir is gone: a Kanban worker's workspace is
-    removed on ``kanban_complete`` while the process still sits in it, and a prompt rebuild then must
-    not raise from ``os.getcwd()`` — project context is skipped, as ``runtime_cwd`` skips a missing
-    TERMINAL_CWD (#138015)."""
-    try:
-        return Path(cwd if cwd is not None else os.getcwd()).resolve()
-    except OSError as exc:
-        logger.warning("skipping project-context discovery: could not resolve the working directory — "
-                       "set terminal.cwd to your project directory: %s", exc)
-        return None
-
-
-def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_install_tree_fallback: bool) -> bool:
-    """A FALLBACK-picked cwd inside the Hermes install tree must not gain system-prompt authority (the desktop
-    default would load this repo's contributor AGENTS.md). An explicitly configured cwd is honored verbatim —
-    the Hermes tree is a legitimate workspace when the user deliberately points a session at it — and
-    CLI-style surfaces pass allow_install_tree_fallback=True because their launch dir IS the user's shell cwd
-    (developing Hermes in-tree). See #64590."""
-    from agent.runtime_cwd import _is_install_tree
-    return cwd is None and not allow_install_tree_fallback and _is_install_tree(cwd_path)
 
 
 def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:

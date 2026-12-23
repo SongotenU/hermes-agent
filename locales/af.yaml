@@ -614,6 +614,9 @@ gateway:
     reset_wrong_provider: "Gebankte gebruikslimiet-terugstellings is slegs beskikbaar op die openai-codex verskaffer. Skakel eers oor met `/model`."
     private_only: "🔒 Rekeninggebruik (plan, besteding en terugstellings) word slegs aan die eienaar in 'n privaat klets gewys. Stuur {command} aan my in 'n direkte boodskap om dit te sien."
     account_unknown: "📈 Rekeninggebruik: onbekend ({provider} het nie plan, besteding of terugsteltye gerapporteer nie)."
+    budget_today: "💰 **Vandag (alle sessies):** {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ **Vandag (alle sessies):** {used}{cap_part}{cost_part} — nader aan vandag se begroting"
+    budget_today_over: "🛑 **Vandag (alle sessies):** {used}{cap_part}{cost_part} — oor vandag se begroting (`budget.daily_tokens`)"
   credits:
     not_logged_in: "Nie by Nous Portal aangemeld nie. Meld aan om jou kredietsaldo te sien en op te laai."
   verbose:
@@ -3461,6 +3464,10 @@ cli:
     label_current_context: "Huidige konteks:"
     label_messages: "Boodskappe:"
     label_compressions: "Saamperserings:"
+    budget_today: "💰 Vandag (alle sessies): {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ Vandag (alle sessies): {used}{cap_part}{cost_part} — nader aan vandag se begroting"
+    budget_today_over: "🛑 Vandag (alle sessies): {used}{cap_part}{cost_part} — oor vandag se begroting (budget.daily_tokens)"
+    budget_hint: "Stel budget.daily_tokens in config.yaml om 'n daaglikse perk te volg."
     label_prompt_cache: "Prompt-kas:"
   verbose:
     label_off: "Gereedskap-vordering: AF"

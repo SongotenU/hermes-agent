@@ -2676,11 +2676,9 @@ def _enable_cpu_profile(args) -> None:
 
 def _light_chat_parser():
     """Top-level + chat parser only (no subcommand tree); chat dispatches to cmd_chat."""
-    from hermes_cli._parser import build_top_level_parser
+    from hermes_cli._parser import light_chat_parser
 
-    parser, _subparsers, chat_parser = build_top_level_parser()
-    chat_parser.set_defaults(func=cmd_chat)
-    return parser
+    return light_chat_parser()
 
 
 def _promote_top_level_resume(args) -> None:

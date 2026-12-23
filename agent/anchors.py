@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterator
+from typing import Any
 
 _FILE = re.compile(r"\b[\w./-]+/[\w.-]+\.(?:py|ts|tsx|js|rs|md|yaml|yml|json|toml|sh)\b")
 _PATH_RUN = re.compile(r"[\w./-]+")
@@ -75,3 +76,11 @@ def build_anchor_index(text: str) -> str:
         + "\n(Exact identifiers from the compacted region — use these verbatim, "
         "and as session_search query anchors to recover their full context.)"
     )
+
+
+def _build_anchor_index(turns: list[dict[str, Any]]) -> str:
+    """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first."""
+    from agent.context_compressor import _typed_user_text  # late: anchors must not cycle on the compressor
+    contents = (_typed_user_text(m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
+    text = "\n".join(c for c in contents if isinstance(c, str) and c)
+    return build_anchor_index(text)

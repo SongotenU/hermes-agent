@@ -155,7 +155,7 @@ class ListenerOwner:
                     await ready.wait()
                 finally:
                     loop.remove_reader(channel)
-                data, fds, _, _ = socket.recv_fds(channel, 1, 1, socket.MSG_CMSG_CLOEXEC)
+                data, fds, _, _ = socket.recv_fds(channel, 1, 1, socket.MSG_CMSG_CLOEXEC)  # ty: ignore[missing-attribute]  # Linux-only
                 if not data:
                     _close_fds(fds)
                     return
