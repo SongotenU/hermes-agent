@@ -807,7 +807,7 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
         if not saved and grants and not require_written:
             with _lock:
                 _unsaved_permanent_by_home.setdefault(_baseline_key(), set()).update(grants)
-        logger.warning("Could not save allowlist: %s", e)
+        logger.warning("Could not save allowlist: %s", e, exc_info=True)
         return False
     return True
 
