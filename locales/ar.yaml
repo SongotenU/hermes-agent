@@ -604,6 +604,9 @@ gateway:
     reset_wrong_provider: "إعادة تعيين الاستخدام المُدّخر متاحة فقط على مزوّد openai-codex. بدّل عبر `/model` أولًا."
     private_only: "🔒 يُعرض استخدام الحساب (الخطة والإنفاق ومواعيد إعادة التعيين) للمالك فقط في محادثة خاصة. أرسل {command} إليّ في رسالة مباشرة لرؤيته."
     account_unknown: "📈 استخدام الحساب: غير معروف (لم يُبلغ {provider} عن الخطة أو الإنفاق أو مواعيد إعادة التعيين)."
+    budget_today: "💰 **اليوم (كل الجلسات):** {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ **اليوم (كل الجلسات):** {used}{cap_part}{cost_part} — تقترب من ميزانية اليوم"
+    budget_today_over: "🛑 **اليوم (كل الجلسات):** {used}{cap_part}{cost_part} — تجاوزت ميزانية اليوم (`budget.daily_tokens`)"
   credits:
     not_logged_in: "لم تُسجّل الدخول إلى Nous Portal. سجّل الدخول لرؤية رصيد أرصدتك وإعادة الشحن."
   verbose:
@@ -3396,6 +3399,10 @@ cli:
     label_current_context: "السياق الحالي:"
     label_messages: "الرسائل:"
     label_compressions: "عمليات الضغط:"
+    budget_today: "💰 اليوم (كل الجلسات): {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ اليوم (كل الجلسات): {used}{cap_part}{cost_part} — تقترب من ميزانية اليوم"
+    budget_today_over: "🛑 اليوم (كل الجلسات): {used}{cap_part}{cost_part} — تجاوزت ميزانية اليوم (budget.daily_tokens)"
+    budget_hint: "اضبط budget.daily_tokens في config.yaml لتتبع حد يومي."
     label_prompt_cache: "ذاكرة الموجّه المؤقتة:"
   verbose:
     label_off: "تقدّم الأدوات: معطّل"

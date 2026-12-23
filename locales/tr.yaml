@@ -604,6 +604,9 @@ gateway:
     reset_wrong_provider: "Biriktirilen limit sıfırlamaları yalnızca openai-codex sağlayıcısında kullanılabilir. Önce `/model` ile geçiş yapın."
     private_only: "🔒 Hesap kullanımı (plan, harcama ve sıfırlamalar) yalnızca özel sohbette sahibine gösterilir. Görmek için bana doğrudan mesajla {command} gönder."
     account_unknown: "📈 Hesap kullanımı: bilinmiyor ({provider} plan, harcama veya sıfırlama zamanlarını bildirmedi)."
+    budget_today: "💰 **Bugün (tüm oturumlar):** {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ **Bugün (tüm oturumlar):** {used}{cap_part}{cost_part} — bugünün bütçesine yaklaşılıyor"
+    budget_today_over: "🛑 **Bugün (tüm oturumlar):** {used}{cap_part}{cost_part} — bugünün bütçesi aşıldı (`budget.daily_tokens`)"
   credits:
     not_logged_in: "Nous Portal'a giriş yapılmadı. Bakiyenizi görmek ve yükleme yapmak için giriş yapın."
   verbose:
@@ -3396,6 +3399,10 @@ cli:
     label_current_context: "Geçerli bağlam:"
     label_messages: "Mesajlar:"
     label_compressions: "Sıkıştırmalar:"
+    budget_today: "💰 Bugün (tüm oturumlar): {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ Bugün (tüm oturumlar): {used}{cap_part}{cost_part} — bugünün bütçesine yaklaşılıyor"
+    budget_today_over: "🛑 Bugün (tüm oturumlar): {used}{cap_part}{cost_part} — bugünün bütçesi aşıldı (budget.daily_tokens)"
+    budget_hint: "Günlük sınırı izlemek için config.yaml içinde budget.daily_tokens ayarlayın."
     label_prompt_cache: "İstem önbelleği:"
   verbose:
     label_off: "Araç ilerlemesi: KAPALI"

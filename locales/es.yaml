@@ -604,6 +604,9 @@ gateway:
     reset_wrong_provider: "Los reinicios de límite acumulados solo están disponibles con el proveedor openai-codex. Cambia primero con `/model`."
     private_only: "🔒 El uso de la cuenta (plan, gasto y reinicios) solo se muestra al propietario en un chat privado. Envíame {command} en un mensaje directo para verlo."
     account_unknown: "📈 Uso de la cuenta: desconocido ({provider} no informó el plan, el gasto ni los reinicios)."
+    budget_today: "💰 **Hoy (todas las sesiones):** {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ **Hoy (todas las sesiones):** {used}{cap_part}{cost_part} — cerca del presupuesto de hoy"
+    budget_today_over: "🛑 **Hoy (todas las sesiones):** {used}{cap_part}{cost_part} — por encima del presupuesto de hoy (`budget.daily_tokens`)"
   credits:
     not_logged_in: "No has iniciado sesión en Nous Portal. Inicia sesión para ver tu saldo de créditos y recargar."
   verbose:
@@ -3396,6 +3399,10 @@ cli:
     label_current_context: "Contexto actual:"
     label_messages: "Mensajes:"
     label_compressions: "Compresiones:"
+    budget_today: "💰 Hoy (todas las sesiones): {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ Hoy (todas las sesiones): {used}{cap_part}{cost_part} — cerca del presupuesto de hoy"
+    budget_today_over: "🛑 Hoy (todas las sesiones): {used}{cap_part}{cost_part} — por encima del presupuesto de hoy (budget.daily_tokens)"
+    budget_hint: "Configura budget.daily_tokens en config.yaml para seguir un límite diario."
     label_prompt_cache: "Caché del prompt:"
   verbose:
     label_off: "Progreso de herramientas: OFF"

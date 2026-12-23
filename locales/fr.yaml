@@ -691,6 +691,9 @@ gateway:
     reset_wrong_provider: "Les réinitialisations de limite en réserve ne sont disponibles qu'avec le fournisseur openai-codex. Changez d'abord avec `/model`."
     private_only: "🔒 L'utilisation du compte (forfait, dépenses et réinitialisations) n'est affichée qu'au propriétaire dans une conversation privée. Envoyez-moi {command} en message direct pour la voir."
     account_unknown: "📈 Utilisation du compte : inconnue ({provider} n'a indiqué ni forfait, ni dépenses, ni réinitialisations)."
+    budget_today: "💰 **Aujourd'hui (toutes les sessions):** {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ **Aujourd'hui (toutes les sessions):** {used}{cap_part}{cost_part} — proche du budget du jour"
+    budget_today_over: "🛑 **Aujourd'hui (toutes les sessions):** {used}{cap_part}{cost_part} — au-delà du budget du jour (`budget.daily_tokens`)"
   credits:
     not_logged_in: "Non connecté à Nous Portal. Connecte-toi pour voir ton solde de crédits et recharger."
   verbose:
@@ -3701,6 +3704,10 @@ cli:
     label_current_context: "Contexte actuel :"
     label_messages: "Messages :"
     label_compressions: "Compressions :"
+    budget_today: "💰 Aujourd'hui (toutes les sessions): {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ Aujourd'hui (toutes les sessions): {used}{cap_part}{cost_part} — proche du budget du jour"
+    budget_today_over: "🛑 Aujourd'hui (toutes les sessions): {used}{cap_part}{cost_part} — au-delà du budget du jour (budget.daily_tokens)"
+    budget_hint: "Définissez budget.daily_tokens dans config.yaml pour suivre une limite quotidienne."
     label_prompt_cache: "Cache du prompt :"
   verbose:
     label_off: "Progression des outils : OFF"

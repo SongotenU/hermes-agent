@@ -604,6 +604,9 @@ gateway:
     reset_wrong_provider: "存储的用量重置仅在 openai-codex 提供商上可用。请先使用 `/model` 切换。"
     private_only: "🔒 账户用量（套餐、支出和重置）仅在私聊中向所有者显示。请在私信中向我发送 {command} 查看。"
     account_unknown: "📈 账户用量：未知（{provider} 未报告套餐、支出或重置时间）。"
+    budget_today: "💰 **今天（全部会话）:** {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ **今天（全部会话）:** {used}{cap_part}{cost_part} — 接近今日预算"
+    budget_today_over: "🛑 **今天（全部会话）:** {used}{cap_part}{cost_part} — 已超出今日预算 (`budget.daily_tokens`)"
   credits:
     not_logged_in: "未登录 Nous Portal。登录后即可查看额度余额并充值。"
   verbose:
@@ -3396,6 +3399,10 @@ cli:
     label_current_context: "当前上下文："
     label_messages: "消息数："
     label_compressions: "压缩次数："
+    budget_today: "💰 今天（全部会话）: {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ 今天（全部会话）: {used}{cap_part}{cost_part} — 接近今日预算"
+    budget_today_over: "🛑 今天（全部会话）: {used}{cap_part}{cost_part} — 已超出今日预算 (budget.daily_tokens)"
+    budget_hint: "在 config.yaml 中设置 budget.daily_tokens 以跟踪每日上限。"
     label_prompt_cache: "提示缓存："
   verbose:
     label_off: "工具进度：关闭"

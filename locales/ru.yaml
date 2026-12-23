@@ -604,6 +604,9 @@ gateway:
     reset_wrong_provider: "Накопленные сбросы лимитов доступны только с провайдером openai-codex. Сначала переключитесь через `/model`."
     private_only: "🔒 Использование аккаунта (тариф, расходы и сбросы) показывается только владельцу в личном чате. Отправьте мне {command} в личном сообщении, чтобы увидеть его."
     account_unknown: "📈 Использование аккаунта: неизвестно ({provider} не сообщил тариф, расходы или время сброса)."
+    budget_today: "💰 **Сегодня (все сессии):** {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ **Сегодня (все сессии):** {used}{cap_part}{cost_part} — приближение к сегодняшнему лимиту"
+    budget_today_over: "🛑 **Сегодня (все сессии):** {used}{cap_part}{cost_part} — превышен сегодняшний лимит (`budget.daily_tokens`)"
   credits:
     not_logged_in: "Вы не вошли в Nous Portal. Войдите, чтобы увидеть баланс кредитов и пополнить его."
   verbose:
@@ -3396,6 +3399,10 @@ cli:
     label_current_context: "Текущий контекст:"
     label_messages: "Сообщений:"
     label_compressions: "Сжатий:"
+    budget_today: "💰 Сегодня (все сессии): {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ Сегодня (все сессии): {used}{cap_part}{cost_part} — приближение к сегодняшнему лимиту"
+    budget_today_over: "🛑 Сегодня (все сессии): {used}{cap_part}{cost_part} — превышен сегодняшний лимит (budget.daily_tokens)"
+    budget_hint: "Задайте budget.daily_tokens в config.yaml, чтобы отслеживать дневной лимит."
     label_prompt_cache: "Кэш промпта:"
   verbose:
     label_off: "Прогресс инструментов: OFF"

@@ -18,7 +18,9 @@ from typing import Any, Dict, List, Optional
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
+from agent.interpreter_shutdown import _is_interpreter_shutdown_error  # re-export: turn_loop_errors and tests import it from here
 from agent.iteration_budget import allows_another_model_call
+from agent.continuation_budget import ContinuationBudgetTracker
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -249,21 +251,6 @@ _API_CALL_MODULES = frozenset({"chat_completion_helpers"})
 _MAX_OUTER_LOOP_ERRORS = 8
 
 
-def _is_interpreter_shutdown_error(exc: Exception) -> bool:
-    """True for a fatal interpreter-shutdown RuntimeError. The RuntimeError type gate
-    stays here: a ValueError carrying similar text must not match (#93269)."""
-    if isinstance(exc, RuntimeError):
-        # ── Interpreter finalization: abandon immediately ── The process is exiting (TUI quit, SIGTERM,
-        # one-shot done) while this turn — typically the post-turn review fork's daemon thread — is
-        # mid-flight. Retries, credential rotation, and fallbacks are all futile ("cannot schedule new
-        # futures..."), and the buffered ⚠️/❌ retry trace spams the shell after the TUI already exited. End
-        # the turn with a single log line: no print, no traceback, no debug dump, no retry. Same class as
-        # cron delivery (#55924/#58720) and concurrent tool submission — shared predicate.
-        from agent.interpreter_shutdown import interpreter_shutting_down
-        return interpreter_shutting_down(exc)
-    return False
-
-
 def _moa_client_consumes_prepared_request(client: Any) -> bool:
     """True when ``client`` is the in-process MoA facade (only ``MoAChatCompletions`` exposes
     ``prepare()``; other clients raise TypeError on ``_moa_prepared_request`` even while
@@ -272,39 +259,9 @@ def _moa_client_consumes_prepared_request(client: Any) -> bool:
     return callable(getattr(completions, "prepare", None))
 
 
-_MIN_CONTINUATION_OVERLAP = 32
-
-
-def _continuation_overlap_length(previous: str, continuation: str) -> int:
-    """Return the longest continuation prefix that repeats the previous suffix."""
-    if len(previous) < _MIN_CONTINUATION_OVERLAP or len(continuation) < _MIN_CONTINUATION_OVERLAP:
-        return 0
-
-    prefix_lengths = [0] * len(continuation)
-    matched = 0
-    for index in range(1, len(continuation)):
-        while matched and continuation[index] != continuation[matched]:
-            matched = prefix_lengths[matched - 1]
-        if continuation[index] == continuation[matched]:
-            matched += 1
-            prefix_lengths[index] = matched
-
-    matched = 0
-    last_index = len(previous) - 1
-    for index, char in enumerate(previous):
-        while matched and char != continuation[matched]:
-            matched = prefix_lengths[matched - 1]
-        if char == continuation[matched]:
-            matched += 1
-            if matched == len(continuation):
-                if index == last_index:
-                    return matched
-                matched = prefix_lengths[matched - 1]
-    return matched if matched >= _MIN_CONTINUATION_OVERLAP else 0
-
-
 def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
     """Join continuation fragments, deduping only interrupted-stream seams."""
+    from agent.turn_truncation import _continuation_overlap_length
     joined = ""
     previous_was_partial_stub = False
     for part, is_partial_stub in parts:
@@ -1211,34 +1168,6 @@ def _compression_deferred_result(agent, messages: list[dict], api_call_count: in
     )
 
 
-def _provider_overflow_exhausted_result(
-    agent, messages: list[dict], conversation_history, api_call_count: int,
-    request_pressure_tokens: int, max_compression_attempts: int,
-) -> dict[str, Any]:
-    """Fail closed when a rebuilt request is still too large after recovery."""
-    agent._flush_status_buffer()
-    logger.error(
-        "%sContext compression failed after %d attempts; rebuilt request "
-        "remains over threshold at ~%s tokens.",
-        agent.log_prefix, max_compression_attempts, f"{request_pressure_tokens:,}",
-    )
-    # Host progress-aware timeout (#98722, salvaged from #98741): the provider proved the request does not
-    # fit, but this recovery pass spent the full wait budget without a committed summary. Re-sending the
-    # unchanged request would bounce off the same overflow error and re-enter compression in the same turn.
-    # End the turn with the typed recovery contract instead — transcript intact, no further doomed provider
-    # sends.
-    # Prior <3 retries (or an earlier successful tool batch) leave a tool-result tail. Closing it here
-    # matches interrupt aborts (#48879 / #52592) so the next user turn is not tool→user for strict
-    # providers.
-    agent._persist_session(messages, conversation_history)
-    return _partial_turn_result(
-        site_copy("context_overflow", model=agent.model),
-        messages, api_call_count, failed=True, compression_exhausted=True,
-        turn_exit_reason="context_compression_exhausted",
-        failure_reason="context_overflow", failure_retryable=False,
-    )
-
-
 def _rewrite_system_content_blocks(system_message: dict, effective: str) -> bool:
     """Rewrite a cache-decorated system message in place, keeping its blocks (a bare string
     over the ``[static prefix, volatile tail]`` list would drop both cache_control
@@ -1517,6 +1446,12 @@ class _LoopState:
     # is set ONLY if it becomes the final response (#65919).
     _pending_verification_response: Any = None
     _pending_verification_response_previewed: bool = False
+    # Diminishing-returns continuation budget (Claude Code tokenBudget.ts port):
+    # per-turn completion tokens + continuation nudges; owned by the turn loop,
+    # consumed by the continuation hooks (length-continuation, codex incomplete,
+    # ack continuations).
+    turn_completion_tokens: int = 0
+    continuation_tracker: Any = None
     # MoA guidance retained across a pre-API compression, rebased next iteration (no second fan-out).
     pending_moa_prepared_request: Any = None
     # Failed requests on the current route this turn (on_session_end ``failure_attempts``).
@@ -1752,6 +1687,74 @@ def _run_conversation_turn(
     )
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
+
+    # Diminishing-returns continuation budget (Claude Code tokenBudget.ts port).
+    # Per-turn: tracks continuation nudges + completion-token deltas; stops the
+    # loop when it keeps nudging without producing new tokens. Config comes
+    # from config.yaml agent.loop_budget.* (never env vars, per AGENTS.md).
+    _loop_budget_cfg: dict[str, Any] = {}
+    try:
+        from hermes_cli.config import load_config as _load_config
+
+        _loop_budget_cfg = (
+            (_load_config() or {}).get("agent", {}).get("loop_budget", {}) or {}
+        )
+    except Exception:
+        _loop_budget_cfg = {}
+    s.continuation_tracker = ContinuationBudgetTracker(
+        min_continuations=int(_loop_budget_cfg.get("min_continuations", 3)),
+        diminishing_threshold=int(
+            _loop_budget_cfg.get("diminishing_token_threshold", 500)
+        ),
+    )
+    _loop_budget_enabled = bool(_loop_budget_cfg.get("enabled", True))
+    # Sink the per-turn completion-token tally through the agent so
+    # agent/turn_usage.py's provider-usage path can add to it without a
+    # circular import back into this module.
+    agent._turn_completion_sink = s
+
+    def _continuation_budget_check(st: Any = None) -> bool:
+        """Shared diminishing-returns gate for every continuation nudge site.
+
+        Records the nudge against the per-turn tracker; True when the loop must
+        stop. On stop the caller is responsible for building its own partial
+        result — this only raises the observability flags.
+        """
+        if not _continuation_budget_stop():
+            return False
+        if st is not None:
+            s._turn_exit_reason = "diminishing_returns"
+        return True
+
+    agent._continuation_budget_check = _continuation_budget_check
+
+    def _continuation_budget_stop() -> bool:
+        """Record a continuation nudge; True when the loop must stop.
+
+        On stop: warn + user-facing status, mirroring the content-filter
+        escalation path's observability pattern.
+        """
+        if not _loop_budget_enabled:
+            return False
+        if not s.continuation_tracker.record_continuation(s.turn_completion_tokens):
+            return False
+        logger.warning(
+            "%sLoop stopped: diminishing returns (%d continuations, <%d tokens "
+            "each this turn)",
+            agent.log_prefix,
+            s.continuation_tracker.continuation_count,
+            s.continuation_tracker.diminishing_threshold,
+        )
+        agent._emit_status(
+            "Stopped: diminishing returns "
+            f"({s.continuation_tracker.continuation_count} continuations, "
+            f"<{s.continuation_tracker.diminishing_threshold} tokens each)"
+        )
+        return True
+    # Opt-in runtime: api_mode == codex_app_server hands the whole turn to the codex
+    # app-server subprocess (see agent/transports/codex_app_server_session.py).
+    if agent.api_mode == "codex_app_server" and (codex_result := _codex_app_server_turn(agent, s)) is not None:
+        return codex_result
 
     _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
     if _prelude_action == "return":
