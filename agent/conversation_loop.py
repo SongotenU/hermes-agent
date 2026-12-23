@@ -39,6 +39,7 @@ from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
 from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
+from agent.turn_context_compaction import _should_rearm_compression_budget  # re-export: turn_usage and tests read it from here
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent import turn_retry_receipt
@@ -222,17 +223,6 @@ _COMPRESSION_TIMEOUT_FINAL_RESPONSE = (
 
 # Stable prefix ACP/TUI match on to treat the text as cancellation metadata, not assistant prose.
 INTERRUPT_WAITING_FOR_MODEL_PREFIX = "Operation interrupted: waiting for model response ("
-
-
-def _should_rearm_compression_budget(
-    compression_attempts: int, *, completed_compaction_pending: bool, prompt_tokens: int, threshold_tokens: int
-) -> bool:
-    """True once a provider proves a completed compaction worked: rough estimates cannot
-    rearm the anti-thrash budget, only the completed-compaction latch plus a positive
-    normalized prompt count below the threshold."""
-    return bool(
-        compression_attempts and completed_compaction_pending and 0 < prompt_tokens < threshold_tokens
-    )
 
 
 # Modules whose presence in a traceback (without any API-call module) marks a

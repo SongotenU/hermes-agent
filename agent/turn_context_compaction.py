@@ -601,3 +601,14 @@ def _rearm_uncompressed_overflow_warn(
     )
     if _uncompressed_tokens <= _ctx_len:
         _clear_overflow_warn(agent)
+
+
+def _should_rearm_compression_budget(
+    compression_attempts: int, *, completed_compaction_pending: bool, prompt_tokens: int, threshold_tokens: int
+) -> bool:
+    """True once a provider proves a completed compaction worked: rough estimates cannot
+    rearm the anti-thrash budget, only the completed-compaction latch plus a positive
+    normalized prompt count below the threshold."""
+    return bool(
+        compression_attempts and completed_compaction_pending and 0 < prompt_tokens < threshold_tokens
+    )
