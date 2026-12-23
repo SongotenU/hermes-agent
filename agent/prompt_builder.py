@@ -29,7 +29,7 @@ from agent.skill_utils import (
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list,
+    skill_matches_platform, skill_matches_platform_list, skill_model_invocable,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
@@ -606,6 +606,14 @@ GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
 # distrust, so a bare "User guidance:" line gets refused. STEER_CHANNEL_NOTE says to trust THIS marker only
 # (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions). STEER_MARKER_OPEN
 # and STEER_MARKER_CLOSE are imported above from session_rules.turns, so storage can read a steer row's words.
+# Delivery-time priority trailer (fork, ported from xai-org/grok-build's interjection framing,
+# UNFINISHED_TASKS_REMINDER): a mid-turn steer can be silently skipped while the model finishes the
+# old task — the trailer orders the reply first and the resumption after. Ships inside the trusted
+# envelope on every steer; kept short.
+STEER_PRIORITY_NOTE = (
+    "If the user is asking for a response, address the user first. "
+    "After replying, complete any unfinished tasks from previous turns."
+)
 # Text after the "[" that opens one of Hermes' own control frames (the steer marker above, the compaction
 # handoff and its fallbacks, runtime/system notes, agent.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
 # agent.title_generator._MACHINE_PREFIXES). Consumers that republish model output as role=user text
@@ -619,7 +627,7 @@ CONTROL_FRAME_OPENERS = (
 
 def format_steer_marker(steer_text: str) -> str:
     """Wrap a mid-turn steer in the self-describing marker (see note above)."""
-    return f"\n\n{STEER_MARKER_OPEN}\n{steer_text}\n{STEER_MARKER_CLOSE}"
+    return f"\n\n{STEER_MARKER_OPEN}\n{steer_text}\n{STEER_PRIORITY_NOTE}\n{STEER_MARKER_CLOSE}"
 
 
 STEER_DISPLAY_KIND = "steer"
@@ -1142,7 +1150,8 @@ _FIRST_INDEX_BUILD = threading.Event()
 _BOOT_HEADER_LIMIT = 512
 _BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
-# duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
+# duplicate-name resolution; v5 stores descriptions clipped at a word boundary and adds
+# ``model_invocable`` (invocation-surface gate); v7 stores ``platforms`` as the
 # matcher reads it; v8 adds ``environments``. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
 _SKILLS_SNAPSHOT_VERSION = 8
@@ -1251,6 +1260,7 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
         "requires_apps": frontmatter_str_list(frontmatter, "requires_apps"),
         # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
         "environments": [str(e) for e in frontmatter_list(frontmatter, "environments")],
+        "model_invocable": skill_model_invocable(frontmatter),
     }
     return entry
 
@@ -1359,6 +1369,8 @@ def _plugin_skill_prompt_rows(
             if not (skill_matches_platform(frontmatter) and skill_matches_environment(frontmatter)
                     and skill_matches_apps(frontmatter)):
                 continue
+            if not skill_model_invocable(frontmatter):
+                continue
             if not _skill_should_show(extract_skill_conditions(frontmatter), available_tools,
                                       available_toolsets, session_platform):
                 continue
@@ -1448,6 +1460,45 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
 # Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
 # parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
 _ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
+
+
+def _skill_usage_signature():
+    """Usage-sidecar signature for the index cache key (None when unavailable)."""
+    try:
+        from tools.skill_usage import usage_file_signature
+        return usage_file_signature()
+    except Exception:
+        logger.debug("skill usage signature unavailable", exc_info=True)
+        return None
+
+
+def _unverified_agent_skill_names() -> set[str]:
+    """Names of agent-made skills with no proof line and no recorded use yet."""
+    try:
+        from tools.skill_usage import is_unverified_agent_skill, load_usage
+        usage = load_usage()
+    except Exception:
+        logger.debug("skill usage read failed; no unverified labels this build", exc_info=True)
+        return set()
+    return {name for name, record in usage.items() if is_unverified_agent_skill(record)}
+
+
+def _apply_unverified_labels(skills_by_category: dict[str, list[tuple[str, str]]],
+                             unverified: set[str]) -> None:
+    """Append the unverified marker to those skills' index rows, in place.
+
+    Mercury labels a self-made skill "unverified until used again"; Hermes only knows
+    provenance for agent-created records, so the label rides the description the model reads
+    and disappears on the first recorded use or an explicit ``verified`` proof line.
+    """
+    if not unverified:
+        return
+    marker = "[unverified — agent-made, not yet used again]"
+    for category, entries in skills_by_category.items():
+        skills_by_category[category] = [
+            (name, f"{desc} {marker}" if desc else marker) if name in unverified else (name, desc)
+            for name, desc in entries
+        ]
 
 
 def _render_skills_index(
@@ -1548,6 +1599,7 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
+        _skill_usage_signature(),
     )
     # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
     # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
@@ -1624,7 +1676,8 @@ def _build_skills_system_prompt_inner(
 
     resolved = resolve_skill_catalog([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
-         "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
+         "visible": ok and matches_environment(entry) and entry.get("model_invocable", True)
+         and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
         for entry, ok in rows])
     visible_entries = [e for e in resolved
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
@@ -1636,6 +1689,7 @@ def _build_skills_system_prompt_inner(
         if name not in listed:
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
+    _apply_unverified_labels(skills_by_category, _unverified_agent_skill_names())
     if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {

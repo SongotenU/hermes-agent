@@ -614,6 +614,9 @@ gateway:
     reset_wrong_provider: "Gespeicherte Limit-Resets sind nur mit dem openai-codex-Anbieter verfügbar. Wechsle zuerst mit `/model`."
     private_only: "🔒 Kontonutzung (Tarif, Ausgaben und Zurücksetzungen) wird nur dem Eigentümer in einem privaten Chat angezeigt. Sende mir {command} als Direktnachricht, um sie zu sehen."
     account_unknown: "📈 Kontonutzung: unbekannt ({provider} hat Tarif, Ausgaben oder Rücksetzzeiten nicht gemeldet)."
+    budget_today: "💰 **Heute (alle Sitzungen):** {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ **Heute (alle Sitzungen):** {used}{cap_part}{cost_part} — nähert sich dem heutigen Budget"
+    budget_today_over: "🛑 **Heute (alle Sitzungen):** {used}{cap_part}{cost_part} — über dem heutigen Budget (`budget.daily_tokens`)"
   credits:
     not_logged_in: "Nicht bei Nous Portal angemeldet. Melde dich an, um dein Guthaben zu sehen und aufzuladen."
   verbose:
@@ -3461,6 +3464,10 @@ cli:
     label_current_context: "Aktueller Kontext:"
     label_messages: "Nachrichten:"
     label_compressions: "Komprimierungen:"
+    budget_today: "💰 Heute (alle Sitzungen): {used}{cap_part}{cost_part}"
+    budget_today_warn: "⚠️ Heute (alle Sitzungen): {used}{cap_part}{cost_part} — nähert sich dem heutigen Budget"
+    budget_today_over: "🛑 Heute (alle Sitzungen): {used}{cap_part}{cost_part} — über dem heutigen Budget (budget.daily_tokens)"
+    budget_hint: "Setze budget.daily_tokens in config.yaml, um ein Tageslimit zu verfolgen."
     label_prompt_cache: "Prompt-Cache:"
   verbose:
     label_off: "Tool-Fortschritt: AUS"

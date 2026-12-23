@@ -29,10 +29,14 @@ _MARKER = format_steer_marker("keep going").lstrip()
 _UNCHANGED = [
     (dict(role="user", content="hello", timestamp=100.0),
      "60c037aad0a72ec08a13bfa7807945f6260ab7442c68763a1f734c188e65aac4"),
+    # Fork re-fit: the two marker-bearing digests were recomputed for the fork's marker format — the fork's
+    # delivery-time priority trailer (prompt_builder.STEER_PRIORITY_NOTE) rides inside the marker envelope, so
+    # its steer-row content (and hence identity) differs from upstream's recorded values. The digests still pin
+    # the fork's own cross-build identity continuity: a fork-stored steer row keeps hashing to these values.
     (dict(role="user", content=_MARKER, display_kind="steer", timestamp=101.0),
-     "0573e8818e23b8eabce031e15c43cd143fd426ea24ca4bc4a222f4dfd9faa02c"),
+     "35813f90d6fbab48a910f69326ae71a4962c3814e2692204a96c8dfa74119836"),
     (dict(role="user", content=_MARKER, api_content=_MARKER, display_kind="steer", timestamp=102.0),
-     "f5326aa00da0da4f364cbcda0384a60ddd643688bc001db23d1c35a19f71df66"),
+     "1f120788605e861a48983c9bd203c8b1dcec30399ecde7e7ffb33c0a95323a84"),
     (dict(role="user", content="prompt", api_content=_MARKER, timestamp=103.0),  # not a steer row
      "4aaa0e8e2b0d7a187b39fab68c16c720d3373fe98a155520ab5758146bbfbc84"),
     (dict(role="user", content="prompt", api_content="prompt\n[ctx]", display_kind="steer", timestamp=104.0),

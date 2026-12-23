@@ -201,6 +201,16 @@ def _commit_response_totals(
             completion_tokens=canonical_usage.output_tokens,
             total_tokens=canonical_usage.total_tokens,
         )
+        # Continuation-budget per-turn accumulator (my-patches): the loop installs
+        # a sink state (with ``turn_completion_tokens``) for this turn; consumed by
+        # the diminishing-returns check on each continuation nudge. Keep-alive
+        # replies don't reach this call site, so only conversation tokens count.
+        _sink = getattr(agent, "_turn_completion_sink", None)
+        if _sink is not None:
+            try:
+                _sink.turn_completion_tokens += canonical_usage.output_tokens
+            except AttributeError:
+                pass
         if cost_delta is not None:
             agent.session_estimated_cost_usd += cost_delta
         agent.session_cost_status = cost_result.status

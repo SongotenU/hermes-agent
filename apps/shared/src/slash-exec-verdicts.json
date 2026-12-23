@@ -30,6 +30,7 @@
   "/exit": false,
   "/fast": true,
   "/footer": true,
+  "/forget-approvals": false,
   "/fork": false,
   "/goal": true,
   "/handoff": false,
