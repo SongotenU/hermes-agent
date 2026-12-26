@@ -13,10 +13,13 @@ profile (or a Smart one) can always leave it without changing profile policy.
 
 from __future__ import annotations
 
+import logging
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from io import StringIO
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 VALID_APPROVAL_MODES = ("manual", "smart", "off")
 CHAT_APPROVAL_MODE = "preapproved"
@@ -118,6 +121,41 @@ def _persist_mode(requested: str, current: str) -> ApprovalModeResult:
             False, effective, False,
             f"Approval mode remains {effective}; the requested value did not become effective.",
         )
+    if effective != current:
+        try:
+            from hermes_state_approvals import record_mode_event
+            record_mode_event(mode=effective, previous=current, surface="approvals_command")
+        except Exception:
+            logger.debug("approval mode audit write failed", exc_info=True)
     return ApprovalModeResult(
         True, effective, effective != current, f"Approval mode: {effective} (persistent profile setting).",
     )
+
+
+def run_forget_approvals_command() -> str:
+    """Revoke session grants + the persisted allowlist; render the outcome line.
+
+    Security-relevant side effect lives here (shared by the CLI slash handler) so
+    the mixin stays a thin renderer; the gateway handler keeps its own admin gate.
+    """
+    from approval.gate import forget_all_approval_grants
+
+    result = forget_all_approval_grants()
+    return (
+        f"Forgot {result['session']} session grant(s) and "
+        f"{result['permanent']} persisted pattern(s)."
+    )
+
+
+class CLIApprovalCommandsMixin:
+    """CLI slash handler for /forget-approvals.
+
+    /approvals lives back in ``cli_commands_mixin.CLICommandsMixin`` (upstream restored it
+    with per-session preapproved keying); this mixin keeps the fork-only revocation command.
+    """
+
+    def _handle_forget_approvals_command(self, cmd_original: str) -> None:
+        """Revoke this session's grants and every persisted 'always' pattern."""
+        from cli_render import _cprint as _cp
+
+        _cp(f"  {run_forget_approvals_command()}")

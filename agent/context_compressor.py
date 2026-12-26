@@ -90,7 +90,8 @@ from agent.compaction.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
-from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin, summary_usage_dict
+from agent.context_compressor_failures import _DEGENERATE_SUMMARY_MARKER, check_degenerate_summary
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
     align_boundary_forward as _cut_align_boundary_forward,
@@ -596,6 +597,7 @@ class _SummaryFailureKind:
     streaming_closed: bool
     empty_content: bool
     truncated: bool
+    degenerate: bool
     overloaded: bool
     server_error: bool
 
@@ -603,6 +605,7 @@ class _SummaryFailureKind:
         """Reason string for the one-shot main-model retry log line, most specific first."""
         reasons = (
             (self.json_decode, "returned invalid JSON"), (self.truncated, "returned a truncated summary (output token cap)"),
+            (self.degenerate, "returned a degenerate summary (too short to cover the compacted turns)"),
             (self.empty_content, "returned empty content"), (self.overloaded, "was overloaded"),
             (self.model_not_found, "unavailable"), (self.streaming_closed, "closed stream prematurely"),
             (self.timeout, "timed out"), (self.server_error, "returned a server error"),
@@ -642,6 +645,8 @@ def _classify_summary_failure(e: Exception, verdict: ClassifiedError) -> _Summar
         )),
         # Truncated summary: one main-model retry, then ABORT preserving the session.
         truncated=isinstance(e, RuntimeError) and _TRUNCATED_SUMMARY_MARKER in err,
+        # Degenerate summary (cleaned output below the seed floor): same ladder as truncated.
+        degenerate=isinstance(e, RuntimeError) and _DEGENERATE_SUMMARY_MARKER in err,
         overloaded=verdict.reason is FailoverReason.overloaded
         or any(marker in err for marker in ("overloaded", "at capacity", "over capacity")),
         server_error=verdict.reason is FailoverReason.server_error,
@@ -671,6 +676,14 @@ _TERMINAL_SUMMARY_FAILURES = (
         "Summary generation failed (output hit the token cap; summary is incomplete) — aborting compression. "
         "%d message(s) preserved unchanged; the session was NOT rotated. A truncated summary would silently "
         "lose context: retry with /compress, or raise the summarizer's output budget.",
+    ),
+    (
+        "_last_summary_degenerate_failure",
+        "summary_degenerate_failure",
+        "Summary generation failed (LLM returned a degenerate summary — too short to cover the compacted "
+        "turns) — aborting compression. %d message(s) preserved unchanged; the session was NOT rotated. A "
+        "degenerate summary would silently lose context: retry with /compress, or continue the conversation "
+        "as-is.",
     ),
     (
         "_last_summary_empty_content_failure",
@@ -1469,7 +1482,7 @@ class ContextCompressor(
         # may differ from ``summary_model``/``model``). Recorded so a failed auto-resolved model is
         # named in the user-visible warning and falls back to the main model (#116472).
         self._last_aux_resolved_model = None
-        self._consecutive_timeout_failures = self._consecutive_truncation_failures = 0
+        self._consecutive_timeout_failures = self._consecutive_truncation_failures = self._consecutive_degenerate_failures = 0
         # Sustained-overload escalation bookkeeping (#123167): per-session, reset by success.
         self._consecutive_overload_aborts = 0
         self._last_summary_overload_degraded = False
@@ -1757,6 +1770,13 @@ class ContextCompressor(
         # A later stall or timeout records the latest error text but keeps the later of the two clocks. See
         # #96775.
         self._last_summary_error = error
+        # Circuit breaker (R2.1): count consecutive summary failures; quota/auth
+        # errors trip the breaker in one shot (R2.5).
+        _err_text = error or ""
+        if _err_text and _is_summary_access_or_quota_error(Exception(_err_text)):
+            self._consecutive_summary_failures += self._breaker_max_consecutive
+        else:
+            self._consecutive_summary_failures += 1
         cooldown_until = time.time() + max(0.0, self._summary_failure_cooldown_until - time.monotonic())
         if not getattr(self, "_session_db", None) or not getattr(self, "_session_id", ""):
             return
@@ -1785,8 +1805,13 @@ class ContextCompressor(
             logger.info("Skipping compression cooldown clear: host already cancelled this compression attempt")
             return
         self._summary_failure_cooldown_until, self._last_summary_error = 0.0, None
-        self._consecutive_timeout_failures = self._consecutive_truncation_failures = 0
+        self._consecutive_timeout_failures = self._consecutive_truncation_failures = self._consecutive_degenerate_failures = 0
         self._cooldown_persist_failed = False
+        # Circuit breaker reset (R2.3a): cooldown cleared means we got a clean
+        # shot (success, manual retry, or fresh session) — wipe the consecutive
+        # failure counter too so the breaker re-arms.
+        self._consecutive_summary_failures = 0
+        self._breaker_tripped_logged = False
         ContextCompressor._durable_write(self, "clear_compression_failure_cooldown", "compression failure cooldown clear")
 
     def _compression_cancelled(self) -> bool:
@@ -2049,6 +2074,19 @@ class ContextCompressor(
         # Terminal summary failures (access/quota, network, empty content, finish_reason=length): compress()
         # must ABORT and preserve the session regardless of abort_on_summary_failure (see _TERMINAL_SUMMARY_FAILURES).
         self._clear_terminal_summary_failures()
+        # Compaction circuit breaker state (session-terminal; reset via cooldown clear).
+        self._consecutive_summary_failures: int = 0
+        self._breaker_tripped_logged: bool = False
+        self._breaker_enabled: bool = True
+        self._breaker_max_consecutive: int = 3
+        try:
+            from hermes_cli.config import load_config as _load_config
+
+            _cb_cfg = ((_load_config() or {}).get('agent', {}).get('compaction', {})) or {}
+            self._breaker_enabled = bool(_cb_cfg.get('circuit_breaker_enabled', True))
+            self._breaker_max_consecutive = int(_cb_cfg.get('max_consecutive_failures', 3))
+        except Exception:
+            pass
 
     def update_from_response(self, usage: dict[str, Any]):
         """Update tracked token usage from API response."""
@@ -2206,6 +2244,22 @@ class ContextCompressor(
 
     def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False) -> bool:
         """Evaluate the automatic-compaction gate on in-memory state via ``agent.compaction.guard``."""
+        # Circuit breaker (R2.2): session-terminal — trip when consecutive summary
+        # failures exceed the configured max so compress() short-circuits BEFORE any
+        # summary LLM call. No cooldown timer; resets on success/manual /compress.
+        if (
+            self._breaker_enabled
+            and self._consecutive_summary_failures >= self._breaker_max_consecutive
+        ):
+            if not self._breaker_tripped_logged:
+                logger.warning(
+                    "Compaction circuit breaker OPEN after %d consecutive summary "
+                    "failures — session frozen until /new or manual /compress.",
+                    self._consecutive_summary_failures,
+                )
+                self._breaker_tripped_logged = True
+            self._last_compress_aborted = True
+            return True
         decision = _guard_evaluate_local(
             self._guard_snapshot(),
             now_monotonic=time.monotonic(),
@@ -2741,6 +2795,15 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 effective_aux_context=self.context_length if route_known and _aux_model == self.model else None,
                 phase_timings=_latency_info,
             )
+        # Capture which route answered and what it cost; ``_generate_summary`` persists it
+        # only after the acceptance gates pass (DSH summary-metadata parity).
+        self._last_summary_call_meta = {
+            "provider": _aux_route.get("provider") or self.provider or "",
+            "model": _aux_route.get("model") or self.summary_model or self.model or "",
+            "max_tokens": call_kwargs.get("max_tokens"),
+            "usage": summary_usage_dict(response),
+            "at": int(time.time()),
+        }
         if self._compression_cancelled():
             raise AuxiliaryExplicitCancellation()
         self._note_aux_route_fallback(_aux_route)
@@ -2836,6 +2899,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content = strip_think_blocks(None, content).strip() or content
             # The summarizer may echo secrets verbatim; redact the output too.
             summary = _redact_compaction_text(content.strip())
+            # Degenerate-summary gate (ported from xai-org/grok-build's is_degenerate_summary; the
+            # floor scales down for small transcripts) — see agent.context_compressor_failures.
+            check_degenerate_summary(summary, len(content_to_summarize))
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
             summary = self._ground_historical_task_snapshot(summary, [m for m in turns_to_summarize if not is_before_summary(m)])
@@ -2850,6 +2916,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
             _raise_if_stale_attempt(self)
             self._record_summary_success(summary)
+            # Which route wrote this summary, and what it cost (DSH parity; best-effort).
+            self._record_summary_meta()
             return self._with_summary_prefix(summary)
         except Exception as e:  # health: allow BLE001 -- unchanged summary boundary: every failure goes to _on_summary_failure
             return self._on_summary_failure(e, turns_to_summarize, focus_topic, memory_context)
@@ -3082,12 +3150,18 @@ Write only the summary body. Do not include any preamble or prefix."""
             _transient_cooldown = _next_timeout_cooldown(self)
         elif kind.truncated:
             _transient_cooldown = _next_timeout_cooldown(self, "_consecutive_truncation_failures")
+        elif kind.degenerate:
+            _transient_cooldown = _next_timeout_cooldown(self, "_consecutive_degenerate_failures")
         else:
             _transient_cooldown = 30 if (kind.json_decode or kind.streaming_closed or kind.empty_content) else 60
         err_text = ("data_policy_denied: " if verdict.reason is FailoverReason.data_policy_denied else "") + _short_error_text(e)
         self._record_compression_failure_cooldown(_transient_cooldown, err_text)
         self._last_summary_error = err_text
         self._record_terminal_summary_failure(kind, access_error)
+        # Fork: a degenerate summary (too short to cover the compacted turns) aborts like a
+        # truncated one, preserving the session; same precedence as the fork inline chain.
+        if kind.degenerate and not (kind.streaming_closed or kind.truncated):
+            self._last_summary_degenerate_failure = True
         logger.warning(
             "Failed to generate context summary: %s. Further summary attempts paused for %d seconds.", e,
             _transient_cooldown,
@@ -4237,9 +4311,28 @@ Write only the summary body. Do not include any preamble or prefix."""
             ):
                 return canonical_messages
         if not summary:
+            _llm_summary_used = False
             summary = self._fallback_summary_for_window(
                 telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
             )
+        else:
+            _llm_summary_used = True
+        from agent.context_compressor_reduction_guard import reject_non_reducing_compression
+
+        # Reduction guard judges AUTOMATIC summary passes (Grok parity), measuring the
+        # compress window the summary replaces — head/tail are protected by design and
+        # would dilute a whole-transcript ratio. Exempt: the deterministic fallback (its
+        # contract is "make any progress"), explicit manual /compress (force=True), and
+        # provider-proven overflow (bypass_cooldown) — refusing to compact an over-limit
+        # transcript guarantees another overflow; necessity beats the ratio check.
+        # Checked BEFORE _commit_window: a rejected pass must not archive anything.
+        if (
+            _llm_summary_used
+            and not force
+            and not bypass_cooldown
+            and reject_non_reducing_compression(telemetry, turns_to_summarize, summary)
+        ):
+            return canonical_messages
         # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)

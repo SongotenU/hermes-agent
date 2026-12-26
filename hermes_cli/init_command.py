@@ -129,7 +129,7 @@ def build_init_prompt_for_cwd(cwd: str | None = None, extra: str = "",
             # to a deny-listed file) is not read into the prompt; read the vetted target, not the link.
             from pathlib import Path
 
-            from agent.prompt_builder import _project_root
+            from agent.prompt_builder_context_files import _project_root
             from agent.subdirectory_hints import _resolved_hint_target
             target = _resolved_hint_target(Path(agents_path), _project_root(Path(resolved)))
             if target is not None:

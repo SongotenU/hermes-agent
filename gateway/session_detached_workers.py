@@ -470,7 +470,7 @@ def _handshake(record):
     while True:
         sock = _connect_spared_worker(record, deadline)
         try:
-            pid, uid, _gid = _PEERCRED.unpack(sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEERCRED.size))
+            pid, uid, _gid = _PEERCRED.unpack(sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEERCRED.size))  # ty: ignore[missing-attribute] -- SO_PEERCRED is Linux-only
             if pid != record['pid'] or uid != os.getuid():  # windows-footgun: ok — POSIX only (detach_enabled)
                 raise AuthorityRefusal('permission_denied')
             try:

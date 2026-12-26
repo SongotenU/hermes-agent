@@ -152,6 +152,10 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     tool_call_log.append(entry)
     if isinstance(tool_call_log, RpcLog):
         tool_call_log.in_flight = None  # after counting: a racing reader may see both, never neither
+    # Transient surface progress for this sandbox call (no-op outside an execute_code
+    # dispatch — the emitter rides the dispatch's context, see tools/subcall_progress).
+    from tools.subcall_progress import emit_subcall
+    emit_subcall(tool_name, entry["args_preview"], entry["duration"], entry.get("error"))
     return result
 
 

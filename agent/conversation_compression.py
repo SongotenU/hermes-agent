@@ -198,10 +198,10 @@ _COMPRESSOR_ATTEMPT_STATE_FIELDS = (
     "_previous_summary", "_summary_has_user_turn", "compression_count", "_last_compression_savings_pct",
     "_ineffective_compression_count", "_anti_thrash_recovery_deadline", "_fallback_compression_streak",
     "_verify_compaction_cleared_threshold", "_last_compression_made_progress", "_summary_failure_cooldown_until",
-    "_cooldown_persist_failed", "_last_summary_error", "_consecutive_timeout_failures", "_consecutive_truncation_failures",
+    "_cooldown_persist_failed", "_last_summary_error", "_consecutive_timeout_failures", "_consecutive_truncation_failures", "_consecutive_degenerate_failures",
     "_last_summary_dropped_count",
     "_last_summary_fallback_used", "_last_compress_aborted", "_last_summary_auth_failure",
-    "_last_summary_network_failure", "_last_summary_empty_content_failure", "_last_summary_truncated_failure",
+    "_last_summary_network_failure", "_last_summary_empty_content_failure", "_last_summary_truncated_failure", "_last_summary_degenerate_failure",
     "_last_summary_overload_failure", "_last_summary_server_failure", "_consecutive_overload_aborts", "_last_summary_overload_degraded",
     "_last_aux_model_failure_error", "_last_aux_model_failure_model", "_last_aux_resolved_model",
     "_summary_model_fallen_back", "summary_model",
@@ -1896,9 +1896,12 @@ def _message_contains_busy_steer(message: Any) -> bool:
 
 
 def _extract_steer_text_from_message(message: Any) -> Optional[str]:
-    """Extract the inner user text from a steer marker, or None."""
-    from session_rules.turns import steer_marker_text
-    return steer_marker_text(_message_text(message))
+    """Extract the inner user text from a steer marker, or None.
+
+    Fork (STEER_PRIORITY_NOTE): the delivery-time priority trailer rides inside the marker envelope;
+    strip it before the text becomes an anchor — the anchor row must be the user's words alone."""
+    from session_rules.turns import steer_marker_text, strip_steer_priority_trailer
+    return strip_steer_priority_trailer(steer_marker_text(_message_text(message)))
 
 
 def _compressed_has_busy_steer(messages: list) -> bool:
@@ -2611,7 +2614,9 @@ def _run_summary_dispatch(
 
 
 def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
-    """Strip stale todo snapshots from ``compressed`` and fold the live one in (in place)."""
+    """Strip stale todo snapshots from ``compressed`` and fold the live one in; also refreshes the live-work reminder (in place)."""
+    from agent.post_compact_state import fold_active_state_reminder
+    fold_active_state_reminder(agent, compressed)
     todo_snapshot = agent._todo_store.format_for_injection()
     # Non-empty store (even all done) is authoritative: drop the old snapshot. A
     # truly empty store may be un-rehydrated post-compaction: keep the snapshot.
