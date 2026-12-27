@@ -13,6 +13,7 @@ from session_rules.turns import (
     sanitize_context, MESSAGE_UID, TOOL_CALL_UIDS, index_tool_call_uids, message_uid_or_none, resolve_tool_call_uid,
     COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
     restates_inflight_request, sidecar_steer_text, stamp_message_uid, STEER_DISPLAY_KIND,
+    strip_steer_priority_trailer,
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._holder import ReadHolder, StoreHolder
@@ -764,9 +765,7 @@ def _clone_message_rows(holder: StoreHolder, conn, tail_ids: list[int], *, sessi
     """Pure-SQL clone of *tail_ids* as fresh live rows (new id/display order, active=1, compacted=0;
     message payload columns stay byte-exact and FTS triggers index the clones), into *session_id* when given."""
     retarget = session_id is not None
-    # A clone is a newly positioned display generation. Copy its indexed
-    # identity, but let the insert trigger assign order from rows that are
-    # still display-visible (the source may just have become rewind-only).
+    # A clone is a newly positioned display generation: copy its indexed identity; the insert trigger orders still-visible rows.
     skip = ("id", "active", "compacted", "display_order") + (("session_id",) if retarget else ())
     col_list = ", ".join(c for c in _message_column_names(holder, conn) if c not in skip)
     conn.execute(
@@ -1060,7 +1059,8 @@ def _display_dedupe_key(holder: StoreHolder, row) -> tuple[Any, ...]:
     if row["role"] == "user" and row["display_kind"] == STEER_DISPLAY_KIND and (steer := sidecar_steer_text({
             "role": "user", "content": _decode_content(row["content"]), "display_kind": row["display_kind"],
             "api_content": row["api_content"]})):
-        dedupe_content = _encode_content(steer)
+        # Fork (STEER_PRIORITY_NOTE): key on the shown words so a fork steer row collapses with its typed twin.
+        dedupe_content = _encode_content(strip_steer_priority_trailer(steer) or steer)
     elif row["role"] == "user":
         handoff, live_view = split_user_originated_turn({
             "role": "user", "content": _decode_content(row["content"]),
