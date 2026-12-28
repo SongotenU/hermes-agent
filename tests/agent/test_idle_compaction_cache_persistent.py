@@ -14,7 +14,7 @@ accounts, ``api_mode == "codex_responses"``) must never idle-compact
 from types import SimpleNamespace
 
 from agent.turn_context import _should_idle_compact
-from agent.compaction import turn_context_compaction as tcc
+from agent.compaction.turn import preflight_flow as tcc
 
 
 def _decide(**overrides):
@@ -130,13 +130,15 @@ class TestIdleCompactionCallerHonoursCacheSkip:
             session_id="s-test",
             _emit_status=lambda msg: None,
             _compress_context=_fake_compress,
+            _interrupt_requested=False,
         )
 
         from agent import turn_context as tc
+        from agent import context_engine, conversation_compression
         monkeypatch.setattr(tc, "_preflight_request_tokens", lambda a, m, s: 100_000)
-        monkeypatch.setattr(tcc, "automatic_compaction_status_message",
+        monkeypatch.setattr(context_engine, "automatic_compaction_status_message",
                             lambda *a, **k: None)
-        monkeypatch.setattr(tcc, "conversation_history_after_compression",
+        monkeypatch.setattr(conversation_compression, "conversation_history_after_compression",
                             lambda *a, **k: None)
 
         out = SimpleNamespace(

@@ -165,6 +165,7 @@ def test_build_api_request_logs_the_epoch(monkeypatch):
     agent = MagicMock()
     agent.api_mode = "chat_completions"
     agent._empty_content_retries = 0
+    agent._requested_output_cap_from_api_kwargs.return_value = None
     agent._is_openrouter_url.return_value = False
     agent._is_copilot_url.return_value = False
     agent._build_api_kwargs.return_value = {"messages": []}
