@@ -221,6 +221,15 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
         ('34 2026-12-02T22:00Z fix/project-membership-sync', (('+', 'project_id', 'prompt_cache_clock'),)),
         # Start of the running turn (NULL while idle).
         ('35 2026-12-26T12:00Z feat/gateway-turn-started-at', (('+', 'turn_started_at', 'last_activity_provenance'),)),
+        # Fork patch (compaction pipeline B1-B5/B9/B15): the summary metadata the fork records per
+        # compaction. Declared mid-definition in SCHEMA_SQL, so a store created by the fork carries
+        # it after compression_overload_streak; a store upgraded from an older snapshot still gets
+        # it appended at the end by _reconcile_columns, which reachable_physical_layouts covers.
+        # Sequenced after upstream's 35 (the fork originally claimed 35 before upstream added its
+        # gateway-turn-started-at event; upstream keeps its number and this fork event moves to 36).
+        ('36 2026-10-22T12:22Z 694446c838', (
+            ('+', 'compression_summary_meta', 'compression_overload_streak'),
+        )),
         ),
     ),
     "messages": _TableHistory(

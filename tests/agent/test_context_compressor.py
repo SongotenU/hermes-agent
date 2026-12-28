@@ -778,7 +778,6 @@ class TestNonStringContent:
         assert c._summary_failure_cooldown_until > 0
 
 
-
     def test_string_message_coerced_to_summary_content(self):
         fake_response = SimpleNamespace(
             choices=[SimpleNamespace(message="plain summary text")]

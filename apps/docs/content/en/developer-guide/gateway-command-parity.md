@@ -56,6 +56,7 @@ handler does; `client-local (cli_only)` commands are terminal/UI features of a c
 | `/discard` | refused | HermesCLI._handle_discard_command | slash.exec: refused | unavailable: terminal | prompt.resolve_unknown |  |
 | `/fast` | control | HermesCLI._handle_fast_command | config.get, config.set | unavailable: advanced | slash.exec | per-session setting (gateway handler) |
 | `/footer` | control | HermesCLI._handle_footer_command | slash.exec | unavailable: terminal | slash.exec | per-session setting (gateway handler) |
+| `/forget-approvals` | refused | HermesCLI._handle_forget_approvals_command | slash.exec: refused | slash.exec: refused | slash.exec: refused |  |
 | `/goal` | control | HermesCLI._handle_goal_command | slash.exec | slash.exec | slash.exec |  |
 | `/handoff` | refused | HermesCLI._handle_handoff_command | slash.exec: refused | action: handoff | slash.exec: refused | client-local (cli_only) |
 | `/help` | read | HermesCLI._cmd_help | local | action: help | local |  |
