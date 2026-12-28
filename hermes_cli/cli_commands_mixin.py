@@ -1108,6 +1108,10 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             if out is not None:
                 return print(out)
         from hermes_cli.gateway_tools import handle_skills_slash  # + the gateway's rescan
+        from hermes_cli import skills_hub
+        if not getattr(self, "_skills_hub_provider_bound", False):
+            skills_hub.set_agent_provider(lambda: getattr(self, "agent", None))
+            self._skills_hub_provider_bound = True
         handle_skills_slash(cmd, ChatConsole(), cli=self)
 
     def _handle_memory_command(self, cmd: str):

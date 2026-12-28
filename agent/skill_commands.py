@@ -12,7 +12,7 @@ from typing import Any, Dict, Mapping, Optional
 from hermes_constants import display_hermes_home
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
-from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, can_read_skills
+from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, SKILL_DIR_NOTE, can_read_skills
 from session_rules.turns import (
     _AUTO_LOAD_HEADER_RE,
     _AUTO_LOAD_PREFIX,
@@ -316,7 +316,7 @@ def _build_skill_message(
     parts = [activation_note, "", content.strip()]
     # Absolute skill dir lets the agent run bundled scripts without a skill_view() round-trip.
     if skill_dir:
-        parts += ["", f"[Skill directory: {skill_dir}]", _SKILL_DIR_NOTE]
+        parts += ["", f"[Skill directory: {skill_dir}]", SKILL_DIR_NOTE]
     _inject_skill_config(loaded_skill, parts)
     setup_note = _setup_note(loaded_skill)
     if setup_note:
@@ -466,12 +466,16 @@ def _register_skill_command(
     commands: dict[str, dict[str, Any]], gates: _OfferGates,
 ) -> None:
     """Apply the live offer-time filters to one parsed SKILL.md and register its command."""
-    from tools.skills_tool import skill_matches_platform
+    from tools.skills_tool import skill_matches_platform, skill_user_invocable
     if parsed is None:
         return
     frontmatter, name, description = parsed
     # OS gate is hard; environment gate (kanban/docker/s6) is offer-time only.
     if not skill_matches_platform(frontmatter) or not _skill_offered(frontmatter, gates):
+        return
+    # user_invocable: false — the skill opts out of the user-facing slash surface entirely
+    # (model index/skill_view are controlled by model_invocable, not this flag).
+    if not skill_user_invocable(frontmatter):
         return
     if name in seen_names or name in disabled:
         return
@@ -821,7 +825,7 @@ def get_plugin_skill_commands() -> dict[str, dict[str, Any]]:
 
 def _scan_plugin_skill_commands(manager, metadata: list, tag: tuple) -> dict[str, dict[str, Any]]:
     """Build the plugin skill projection and publish it with its tag atomically."""
-    from tools.skills_tool import _parse_frontmatter, skill_matches_platform
+    from tools.skills_tool import _parse_frontmatter, skill_matches_platform, skill_user_invocable
 
     commands: dict[str, dict[str, Any]] = {}
     gates: _OfferGates = {}
@@ -838,6 +842,9 @@ def _scan_plugin_skill_commands(manager, metadata: list, tag: tuple) -> dict[str
             continue
         # Offer from the file we will actually load, not registration-time hints.
         if not (skill_matches_platform(parsed) and _skill_offered(parsed, gates)):
+            continue
+        # user_invocable: false — plugin skill opts out of the user-facing slash surface.
+        if not skill_user_invocable(parsed):
             continue
         key = f"/{qualified.lower()}"
         if skill_command_collision_note(qualified) is not None or key in commands:
