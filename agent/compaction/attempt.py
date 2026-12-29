@@ -802,6 +802,16 @@ class _RecoveryDeadlineWriter(Protocol):
     def set_compression_recovery_deadline(self, session_id: str, deadline: float) -> Any: ...
 
 
+@runtime_checkable
+class _SummaryMetaReader(Protocol):
+    def get_compression_summary_meta(self, session_id: str) -> Any: ...
+
+
+@runtime_checkable
+class _SummaryMetaWriter(Protocol):
+    def set_compression_summary_meta(self, session_id: str, meta: dict) -> Any: ...
+
+
 def _legacy(role: type, verb: Callable[[Any], Any]) -> Callable[[Any], Any]:
     """``verb`` of a legacy session store whose class implements ``role``; None for any other store."""
     return lambda session_db: verb(session_db) if class_provides(session_db, role) else None
@@ -815,6 +825,9 @@ _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
     "get_compression_fallback_streak": (
         lambda store: store.lineage.compression_fallback_streak,
         _legacy(_FallbackStreakReader, lambda db: db.get_compression_fallback_streak)),
+    "get_compression_summary_meta": (
+        lambda store: store.lineage.compression_summary_meta,
+        _legacy(_SummaryMetaReader, lambda db: db.get_compression_summary_meta)),
     "get_compression_ineffective_count": (
         lambda store: store.lineage.compression_ineffective_count,
         _legacy(_IneffectiveCountReader, lambda db: db.get_compression_ineffective_count)),
@@ -833,6 +846,9 @@ _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
     "set_compression_fallback_streak": (
         lambda store: store.lineage.set_compression_fallback_streak,
         _legacy(_FallbackStreakWriter, lambda db: db.set_compression_fallback_streak)),
+    "set_compression_summary_meta": (
+        lambda store: store.lineage.set_compression_summary_meta,
+        _legacy(_SummaryMetaWriter, lambda db: db.set_compression_summary_meta)),
     "set_compression_ineffective_count": (
         lambda store: store.lineage.set_compression_ineffective_count,
         _legacy(_IneffectiveCountWriter, lambda db: db.set_compression_ineffective_count)),
@@ -1017,9 +1033,11 @@ _COMPRESSOR_ATTEMPT_STATE_FIELDS = (
     "_ineffective_compression_count", "_anti_thrash_recovery_deadline", "_fallback_compression_streak",
     "_verify_compaction_cleared_threshold", "_last_compression_made_progress", "_summary_failure_cooldown_until",
     "_cooldown_persist_failed", "_last_summary_error", "_consecutive_timeout_failures", "_consecutive_truncation_failures",
+    "_consecutive_degenerate_failures",
     "_last_summary_dropped_count",
     "_last_summary_fallback_used", "_last_compress_aborted", "_last_summary_auth_failure",
     "_last_summary_network_failure", "_last_summary_empty_content_failure", "_last_summary_truncated_failure",
+    "_last_summary_degenerate_failure",
     "_last_summary_overload_failure", "_last_summary_server_failure", "_consecutive_overload_aborts", "_last_summary_overload_degraded",
     "_last_aux_model_failure_error", "_last_aux_model_failure_model", "_last_aux_resolved_model",
     "_summary_model_fallen_back", "summary_model",

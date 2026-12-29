@@ -301,6 +301,7 @@ class ContextCompressor(
     _last_summary_auth_failure: bool = False
     _last_summary_network_failure: bool = False
     _last_summary_truncated_failure: bool = False
+    _last_summary_degenerate_failure: bool = False
     _last_summary_empty_content_failure: bool = False
     _last_summary_overload_failure: bool = False
     _last_summary_server_failure: bool = False
@@ -501,7 +502,7 @@ class ContextCompressor(
         # may differ from ``summary_model``/``model``). Recorded so a failed auto-resolved model is
         # named in the user-visible warning and falls back to the main model (#116472).
         self._last_aux_resolved_model = None
-        self._consecutive_timeout_failures = self._consecutive_truncation_failures = 0
+        self._consecutive_timeout_failures = self._consecutive_truncation_failures = self._consecutive_degenerate_failures = 0
         # Sustained-overload escalation bookkeeping (#123167): per-session, reset by success.
         self._consecutive_overload_aborts = 0
         self._last_summary_overload_degraded = False
@@ -637,15 +638,16 @@ class ContextCompressor(
     def _clear_terminal_summary_failures(self) -> None:
         """Clear every terminal summary-failure flag."""
         self._last_summary_auth_failure = self._last_summary_network_failure = False
-        self._last_summary_truncated_failure = self._last_summary_empty_content_failure = False
-        self._last_summary_overload_failure = self._last_summary_server_failure = False
+        self._last_summary_truncated_failure = self._last_summary_degenerate_failure = False
+        self._last_summary_empty_content_failure = self._last_summary_overload_failure = False
+        self._last_summary_server_failure = False
 
     def _terminal_summary_failure_flags(self) -> tuple[bool, ...]:
         """Each terminal summary-failure flag, in ``_TERMINAL_SUMMARY_FAILURES`` order."""
         return (
             self._last_summary_auth_failure, self._last_summary_network_failure, self._last_summary_truncated_failure,
-            self._last_summary_empty_content_failure, self._last_summary_overload_failure,
-            self._last_summary_server_failure,
+            self._last_summary_degenerate_failure, self._last_summary_empty_content_failure,
+            self._last_summary_overload_failure, self._last_summary_server_failure,
         )
 
     def _reset_consecutive_overload_aborts(self) -> None:
@@ -808,6 +810,13 @@ class ContextCompressor(
         # A later stall or timeout records the latest error text but keeps the later of the two clocks. See
         # #96775.
         self._last_summary_error = error
+        # Circuit breaker (R2.1): count consecutive summary failures; quota/auth
+        # errors trip the breaker in one shot (R2.5).
+        _err_text = error or ""
+        if _err_text and _is_summary_access_or_quota_error(Exception(_err_text)):
+            self._consecutive_summary_failures += self._breaker_max_consecutive
+        else:
+            self._consecutive_summary_failures += 1
         cooldown_until = time.time() + max(0.0, self._summary_failure_cooldown_until - time.monotonic())
         if not self._session_db or not self._session_id:
             return
@@ -837,8 +846,13 @@ class ContextCompressor(
             logger.info("Skipping compression cooldown clear: host already cancelled this compression attempt")
             return
         self._summary_failure_cooldown_until, self._last_summary_error = 0.0, None
-        self._consecutive_timeout_failures = self._consecutive_truncation_failures = 0
+        self._consecutive_timeout_failures = self._consecutive_truncation_failures = self._consecutive_degenerate_failures = 0
         self._cooldown_persist_failed = False
+        # Circuit breaker reset (R2.3a): cooldown cleared means we got a clean
+        # shot (success, manual retry, or fresh session) — wipe the consecutive
+        # failure counter too so the breaker re-arms.
+        self._consecutive_summary_failures = 0
+        self._breaker_tripped_logged = False
         ContextCompressor._durable_write(self, "clear_compression_failure_cooldown", "compression failure cooldown clear")
 
     def _compression_cancelled(self) -> bool:
@@ -1098,6 +1112,19 @@ class ContextCompressor(
         # Terminal summary failures (access/quota, network, empty content, finish_reason=length): compress()
         # must ABORT and preserve the session regardless of abort_on_summary_failure (see _TERMINAL_SUMMARY_FAILURES).
         self._clear_terminal_summary_failures()
+        # Compaction circuit breaker state (session-terminal; reset via cooldown clear).
+        self._consecutive_summary_failures: int = 0
+        self._breaker_tripped_logged: bool = False
+        self._breaker_enabled: bool = True
+        self._breaker_max_consecutive: int = 3
+        try:
+            from hermes_cli.config import load_config as _load_config
+
+            _cb_cfg = ((_load_config() or {}).get('agent', {}).get('compaction', {})) or {}
+            self._breaker_enabled = bool(_cb_cfg.get('circuit_breaker_enabled', True))
+            self._breaker_max_consecutive = int(_cb_cfg.get('max_consecutive_failures', 3))
+        except Exception:
+            pass
 
     def update_from_response(self, usage: dict[str, Any]):
         """Update tracked token usage from API response."""
@@ -1283,6 +1310,22 @@ class ContextCompressor(
 
     def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False) -> bool:
         """Evaluate the automatic-compaction gate on in-memory state via ``agent.compaction.guard``."""
+        # Circuit breaker (R2.2): session-terminal — trip when consecutive summary
+        # failures exceed the configured max so compress() short-circuits BEFORE any
+        # summary LLM call. No cooldown timer; resets on success/manual /compress.
+        if (
+            self._breaker_enabled
+            and self._consecutive_summary_failures >= self._breaker_max_consecutive
+        ):
+            if not self._breaker_tripped_logged:
+                logger.warning(
+                    "Compaction circuit breaker OPEN after %d consecutive summary "
+                    "failures — session frozen until /new or manual /compress.",
+                    self._consecutive_summary_failures,
+                )
+                self._breaker_tripped_logged = True
+            self._last_compress_aborted = True
+            return True
         decision = self._session_guard_decision(
             ignore_cooldown=ignore_cooldown, now_monotonic=time.monotonic(), now_wall=time.time(),
         )
@@ -1935,6 +1978,7 @@ class ContextCompressor(
         # The row _finalize_compressed restates after the summary: the summary sections must not quote it too.
         self._restated_inflight_row = self._task_for_restatement(
             canonical_messages, self._find_inflight_user_task(canonical_messages))
+        _llm_summary_used = False
         try:
             if prepared:
                 # The pass ran this window through _generate_summary; adopt its result as an inline call would.
@@ -1947,12 +1991,38 @@ class ContextCompressor(
                     telemetry, compress_end - compress_start, scan.previous_summary_before,
                 ):
                     return canonical_messages
+            _llm_summary_used = bool(summary)
             if not summary:
                 summary = self._fallback_summary_for_window(
                     telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
                 )
         finally:
             self._restated_inflight_row = None
+        from agent.context_compressor_reduction_guard import reject_non_reducing_compression
+
+        # Reduction guard judges AUTOMATIC summary passes (Grok parity), measuring the
+        # compress window the summary replaces — head/tail are protected by design and
+        # would dilute a whole-transcript ratio. Exempt: the deterministic fallback (its
+        # contract is "make any progress"), explicit manual /compress (force=True), and
+        # provider-proven overflow (bypass_cooldown) — refusing to compact an over-limit
+        # transcript guarantees another overflow; necessity beats the ratio check.
+        # Lean mode (upstream #175354/#169875): the summary carries three CODE-BUILT
+        # sections (verbatim user messages, anchor index, recovery footer) under fixed
+        # budgets, rebuilt by code from the compacted region — not the model's prose, and
+        # often most of the window (lean carries the user messages verbatim by design).
+        # Measure the reduction on what the summarizer actually wrote.
+        guard_summary = summary
+        if self.tail_mode == "lean":
+            from agent.compaction.skills import without_code_built_sections
+            guard_summary = without_code_built_sections(summary)
+        # Checked BEFORE _commit_window: a rejected pass must not archive anything.
+        if (
+            _llm_summary_used
+            and not force
+            and not bypass_cooldown
+            and reject_non_reducing_compression(telemetry, turns_to_summarize, guard_summary)
+        ):
+            return canonical_messages
         # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)
