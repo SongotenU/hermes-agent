@@ -721,7 +721,9 @@ def _rewrite_todo_row(message: dict, content: Any, snapshot: str = "") -> None:
 
 
 def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
-    """Strip stale todo snapshots from ``compressed`` and fold the live one in (in place)."""
+    """Strip stale todo snapshots from ``compressed`` and fold the live one in; also refreshes the live-work reminder (in place)."""
+    from agent.post_compact_state import fold_active_state_reminder
+    fold_active_state_reminder(agent, compressed)
     todo_snapshot = agent._todo_store.format_for_injection()
     # Non-empty store (even all done) is authoritative: drop the old snapshot. A
     # truly empty store may be un-rehydrated post-compaction: keep the snapshot.
