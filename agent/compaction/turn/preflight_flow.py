@@ -413,6 +413,14 @@ class IdleAdmission:
     last_compaction_tokens: int
 
 
+def _prompt_cache_never_expires(agent: Any) -> bool:
+    """Routes whose provider-side prompt cache never expires (logged-in OpenAI Codex
+    accounts served through ``codex_responses``): compacting while idle only discards a
+    warm cache, so idle compaction must not fire there (oh-my-pi ``promptCachePersistent``
+    parity)."""
+    return getattr(agent, "api_mode", None) == "codex_responses"
+
+
 def idle_compaction_admission(
     agent: Any, messages: list[Any], system_prompt: str, idle_gap: float,
 ) -> Optional[IdleAdmission]:
@@ -441,11 +449,13 @@ def idle_compaction_admission(
     last = getattr(_compressor, "last_compression_rough_tokens", 0)
     if not isinstance(last, int) or isinstance(last, bool):
         last = 0
+    _idle_cache_persistent = _prompt_cache_never_expires(agent)
     if not _tc._should_idle_compact(
         enabled=agent.compression_enabled,
         idle_after_seconds=compaction_config(agent).compression_idle_compact_after_seconds,
         idle_gap_seconds=idle_gap, tokens=tokens, floor_tokens=floor,
         cooldown_active=bool(cooldown), last_compaction_tokens=last,
+        prompt_cache_persistent=_idle_cache_persistent,
     ):
         return None
     return IdleAdmission(tokens=tokens, floor_tokens=floor, last_compaction_tokens=last)
@@ -1080,6 +1090,37 @@ def _overflow_noop_deferral(
     return _compression_deferred_result(agent, v.messages, v.api_call_count, reason=reason)
 
 
+def _provider_overflow_exhausted_result(
+    agent: Any, messages: list[dict], conversation_history: Any, api_call_count: int,
+    request_pressure_tokens: int, max_compression_attempts: int,
+) -> dict[str, Any]:
+    """Fail closed when a rebuilt request is still too large after recovery."""
+    from agent.conversation_loop import _partial_turn_result
+    from agent.turn_failure_copy import site_copy
+
+    agent._flush_status_buffer()
+    logger.error(
+        "%sContext compression failed after %d attempts; rebuilt request "
+        "remains over threshold at ~%s tokens.",
+        agent.log_prefix, max_compression_attempts, f"{request_pressure_tokens:,}",
+    )
+    # Host progress-aware timeout (#98722, salvaged from #98741): the provider proved the request does not
+    # fit, but this recovery pass spent the full wait budget without a committed summary. Re-sending the
+    # unchanged request would bounce off the same overflow error and re-enter compression in the same turn.
+    # End the turn with the typed recovery contract instead — transcript intact, no further doomed provider
+    # sends.
+    # Prior <3 retries (or an earlier successful tool batch) leave a tool-result tail. Closing it here
+    # matches interrupt aborts (#48879 / #52592) so the next user turn is not tool→user for strict
+    # providers.
+    agent._persist_session(messages, conversation_history)
+    return _partial_turn_result(
+        site_copy("context_overflow", model=agent.model),
+        messages, api_call_count, failed=True, compression_exhausted=True,
+        turn_exit_reason="context_compression_exhausted",
+        failure_reason="context_overflow", failure_retryable=False,
+    )
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -1108,7 +1149,7 @@ def run_preflight_compression(
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
-        _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
+        _compression_deferred_result, _maybe_grow_local_window,
         _should_skip_model_call_for_reference_handoff,
     )
 
@@ -1835,4 +1876,15 @@ def run_preflight_gate(
         user_message=user_message, max_compression_attempts=max_compression_attempts,
         effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,
         turn_start=current_turn_user_idx if isinstance(current_turn_user_idx, int) else None,
+    )
+
+
+def _should_rearm_compression_budget(
+    compression_attempts: int, *, completed_compaction_pending: bool, prompt_tokens: int, threshold_tokens: int
+) -> bool:
+    """True once a provider proves a completed compaction worked: rough estimates cannot
+    rearm the anti-thrash budget, only the completed-compaction latch plus a positive
+    normalized prompt count below the threshold."""
+    return bool(
+        compression_attempts and completed_compaction_pending and 0 < prompt_tokens < threshold_tokens
     )

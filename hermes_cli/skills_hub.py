@@ -18,13 +18,17 @@ from rich.table import Table
 
 # tools.skills_hub / tools.skills_guard are imported inside functions (cycles + startup cost).
 from hermes_constants import display_hermes_home
+from hermes_cli.skills_hub_helpers import (  # re-export: small helpers moved out to keep this module under the cap
+    _EXTRA_META_LABELS, _TRUST_RANK, _TRUST_STYLE, _confirm, _display_source,
+    _ident_col, _row, _sources, _table, _truncate, _trust_cell, _try,
+)
+
+logger = logging.getLogger(__name__)
 
 _console = Console()
 
 _VALID_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _VALID_CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_/-]*$")
-_TRUST_STYLE = {"builtin": "bright_cyan", "trusted": "green", "community": "yellow", "local": "dim"}
-_TRUST_RANK = {"builtin": 3, "trusted": 2, "community": 1}
 # Browse per-source limits. With the centralized index available, parallel_search_sources
 # serves everything from "hermes-index", so that entry MUST exceed the whole catalog or browse
 # silently caps the hub (50 and 5000 both truncated). The index is disk-cached and browse
@@ -36,76 +40,6 @@ _BROWSE_LIMITS = {
 _BROWSE_API_LIMITS = {
     "hermes-index": 5000, "official": 100, "well-known": 25,
     "github": 100, "lobehub": 50, "browse-sh": 500}
-_EXTRA_META_LABELS = (
-    ("repo_url", "Repo"), ("detail_url", "Detail Page"), ("index_url", "Index"),
-    ("endpoint", "Endpoint"), ("install_command", "Install Command"),
-    ("installs", "Installs"), ("weekly_installs", "Weekly Installs"))
-
-# --- Small shared helpers ---
-
-def _display_source(r) -> str:
-    """Source label for a result row: GitHub-tap rows surface their per-tap provider label."""
-    return ((r.extra or {}).get("provider") if r.source == "github" else None) or r.source
-
-
-def _trust_cell(trust_level: str, source: str, official_label: str = "official") -> str:
-    """Rich-styled trust cell; official-source rows show `official_label` instead of the level."""
-    label = official_label if source == "official" else trust_level
-    return f"[{_TRUST_STYLE.get(trust_level, 'dim')}]{label}[/]"
-
-
-def _row(r, *fields) -> dict:
-    """`{field: getattr(r, field)}` projection of a result/meta object, in the given order."""
-    return {f: getattr(r, f) for f in fields}
-
-
-def _truncate(text: str, width: int) -> str:
-    return text[:width] + ("..." if len(text) > width else "")
-
-
-def _ident_col(style: str) -> tuple:
-    # overflow="fold" keeps the full slug visible (wraps instead of ellipsis-truncating):
-    # browse.sh slugs end in a `-XXXXXX` hash that is part of the identifier users must
-    # copy into `hermes skills install`.
-    return "Identifier", {"style": style, "overflow": "fold", "no_wrap": False}
-
-
-def _table(*columns, **table_kw) -> Table:
-    """Rich table from (header, add_column-kwargs) pairs; a bare header is a dim column."""
-    table = Table(**table_kw)
-    for col in columns:
-        header, kw = col if isinstance(col, tuple) else (col, {"style": "dim"})
-        table.add_column(header, **kw)
-    return table
-
-
-def _try(fn, *args):
-    """`fn(*args)`, or None when it raises (adapter probes are best-effort). A revoked skill is an
-    answer, not a failed probe."""
-    from tools.skill_revocation import SkillRevoked
-    try:
-        return fn(*args)
-    except SkillRevoked:
-        raise
-    except Exception:
-        return None
-
-
-def _sources(identifier: str = ""):
-    """Source router over all registries (authenticated GitHub when available), or only the adapters
-    that may look ``identifier`` up as given."""
-    from tools.skills_hub_github import GitHubAuth
-    from tools.skills_hub_search import create_source_router, lookup_sources
-    sources = create_source_router(GitHubAuth())
-    return lookup_sources(sources, identifier) if identifier else sources
-
-
-def _confirm() -> bool:
-    """Prompt `Confirm [y/N]:`; EOF/Ctrl-C counts as no."""
-    try:
-        return input("Confirm [y/N]: ").strip().lower() in {"y", "yes"}
-    except (EOFError, KeyboardInterrupt):
-        return False
 
 
 def _confirm_or_cancel(c: Console, *lines: str, cancel: str = "[dim]Cancelled.[/]\n") -> bool:
@@ -128,15 +62,42 @@ def _clear_skills_cache() -> None:
 
 
 def _finish_change(c: Console, invalidate_cache: bool, what: str = "Change will take effect",
-                   verb: str = "apply", notice: bool = True) -> None:
-    """Apply-now (cache clear) or, when `notice`, tell the user the change lands next session."""
+                   verb: str = "apply", notice: bool = True, detail: str = "") -> None:
+    """Apply-now (cache clear), in-history (capable route, cache kept), or — when
+    `notice` — tell the user the change lands next session."""
     if invalidate_cache:
         _clear_skills_cache()
+        return
+    if _try_in_history(detail or f"{what}: the change is applied and effective now."):
+        c.print("[dim]Applied as an in-history system update (prompt cache kept).[/]\n")
         return
     if not notice:
         return
     c.print(f"[dim]{what} in your next session.[/]")
     c.print(f"[dim]Use /reset to start a new session now, or --now to {verb} immediately (invalidates prompt cache).[/]\n")
+
+
+_agent_provider = None  # set by the CLI at /skills dispatch: () -> live AIAgent | None
+
+
+def set_agent_provider(fn) -> None:
+    """The interactive CLI binds its live agent so skills changes can apply in-history."""
+    global _agent_provider
+    _agent_provider = fn
+
+
+def _try_in_history(detail: str) -> bool:
+    """Queue a system update for the live agent; False keeps the deferral path."""
+    provider = _agent_provider
+    agent = provider() if provider is not None else None
+    if agent is None:
+        return False
+    try:
+        from agent.in_history_system_updates import queue_in_history_update
+        return queue_in_history_update(agent, detail)
+    except Exception:
+        logger.debug("in-history skills update unavailable", exc_info=True)
+        return False
 
 
 def _print_error(c: Console, message: str) -> None:
@@ -1107,6 +1068,22 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     # Each quarantine is a unique staging dir; drop it on every exit (scan error, Ctrl-C at the
     # prompt) so leftovers don't pile up as "pending review" in ``hermes doctor``.
     try:
+        # Administrator revocations (tools.skills_revocations): hard block BEFORE the
+        # scan cost — an admin refusal outranks scan verdicts and takes no --force.
+        from tools.skills_revocations import block_for_bundle
+        revoked = block_for_bundle(bundle.name, (bundle.metadata or {}).get("version"),
+                                   q_path, source=bundle.source)
+        if revoked is not None:
+            c.print(f"[bold red]Revoked:[/] '{identifier}' matches an entry in the skill "
+                    f"revocations list. Never installed.")
+            why = f": {revoked.get('reason')}" if revoked.get("reason") else "."
+            _install_blocked(c, bundle,
+                             "the skill identifier/digest matches the administrator revocation list"
+                             f"{why} This is a hard block: --force does not override it.",
+                             "revoked", "revocation_list", q_path=q_path, lead="\n", label="Not installed:")
+            attempt["failure_class"] = "revoked"
+            return bundle, failed, False
+
         result = _scan_quarantined(c, q_path, bundle, meta, identifier, _matched_source)
         allowed, _reason = should_allow_install(result, force=force)
         if not allowed:
@@ -1796,6 +1773,36 @@ def _tap_cli(args) -> None:
 
 # `hermes skills <action>` -> handler(args). Lambdas late-bind the do_* names so
 # tests that patch("hermes_cli.skills_hub.do_install") still intercept.
+def _revocations_cli(_args) -> Optional[int]:
+    """``hermes skills revocations`` — show the resolved list and live-verify installed skills."""
+    from tools.skills_revocations import (describe_entry, load_revocations,
+                                          revocations_path, verify_installed)
+    from tools.skills_hub import HubLockFile
+    resolved = revocations_path()
+    c = _console
+    c.print(f"[bold]Revocations file:[/] {resolved}"
+            f"{' (missing — the list is empty)' if resolved is None or not resolved.is_file() else ''}")
+    entries = load_revocations()
+    c.print(f"[bold]Entries:[/] {len(entries)}")
+    for entry in entries:
+        c.print(f"  - {describe_entry(entry) if isinstance(entry, dict) else repr(entry)}")
+    if not entries:
+        c.print(f"[dim]To revoke a skill, add an entry to {resolved}; the custodian copy lives in"
+                f" the super-patches repo (revocations.json). See tools/skills_revocations.py.[/]")
+        return None
+    installed = HubLockFile().list_installed()
+    rows = verify_installed(entries, installed)
+    bad = [row for row in rows if row["revoked"]]
+    for row in rows:
+        mark = "[bold red]REVOKED[/]" if row["revoked"] else "[green]clean[/]"
+        c.print(f"  {mark} {row['name']}" + (f" — {row['reason']}" if row.get("reason") else ""))
+    if bad:
+        c.print(f"[bold red]{len(bad)} installed skill(s) are revoked — remove them:[/]\n"
+                "  hermes skills uninstall <name>")
+        return 1
+    return None
+
+
 _CLI_ACTIONS = {
     "browse": lambda a: do_browse(page=a.page, page_size=a.size, source=a.source),
     "search": lambda a: do_search(a.query, source=a.source, limit=a.limit,
@@ -1821,6 +1828,7 @@ _CLI_ACTIONS = {
                                                     skip_confirm=getattr(a, "yes", False)),
     "publish": lambda a: do_publish(a.skill_path, target=getattr(a, "to", "github"),
                                     repo=getattr(a, "repo", "")),
+    "revocations": _revocations_cli,
     "snapshot": _snapshot_cli, "tap": _tap_cli}
 
 
@@ -1828,7 +1836,7 @@ def skills_command(args) -> Optional[int]:
     """Router for `hermes skills <subcommand>` — called from hermes_cli/main.py."""
     handler = _CLI_ACTIONS.get(getattr(args, "skills_action", None))
     if handler is None:
-        _console.print("Usage: hermes skills [browse|search|install|inspect|list|list-modified|diff|check|update|audit|uninstall|reset|opt-out|opt-in|publish|snapshot|tap]\n")
+        _console.print("Usage: hermes skills [browse|search|install|inspect|list|list-modified|diff|check|update|audit|revocations|uninstall|reset|opt-out|opt-in|publish|snapshot|tap]\n")
         _console.print("Run 'hermes skills <command> --help' for details.\n")
         return None
     # A handler reporting a real failure (install/update/uninstall's False) must exit non-zero: the
