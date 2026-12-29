@@ -106,7 +106,16 @@ def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
     complete = True
     fail_closed_default = _parse_fail_closed_default(hooks_cfg)
     for event_name, entries in hooks_cfg.items():
-        if event_name in ("output_spill", "outbound", "fail_closed_default"):  # reserved non-event keys under `hooks:`
+        # Reserved sub-keys that aren't event names — skip silently. These
+        # are config sub-sections nested under `hooks:` for related
+        # functionality (e.g. output-spill budgets, outbound webhooks,
+        # hook-chains settings — the latter parsed by agent/outbound_webhooks.py)
+        # plus the fail_closed_default policy key (parsed by _parse_fail_closed_default).
+        if event_name in (
+            "output_spill", "outbound", "fail_closed_default",
+            "async_hooks", "chains_config_path", "cooldown_default",
+            "fail_closed", "max_chain_depth",
+        ):
             continue
         if event_name in SHELL_UNSUPPORTED_HOOKS:  # _parse_response has no channel for these directives — refuse loudly
             logger.warning("hook event %r is Python-plugin-only: shell hooks cannot return its directive, "
