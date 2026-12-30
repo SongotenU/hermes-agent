@@ -16,6 +16,7 @@ from typing import Any
 from agent.message_metadata import append_message
 from tools.results import tool_may_have_side_effect
 from agent.turn_failure_copy import short_detail, site_copy
+from session_rules.tool_call_names import tool_call_name
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -98,7 +99,7 @@ def handle_outer_loop_error(
     ``min(_MAX_OUTER_LOOP_ERRORS, max_iterations)`` escaped exceptions. The assistant
     message is never appended here: a prefill/interim assistant may already be the tail
     (assistant→assistant); ``finalize_turn`` appends only when safe."""
-    from agent.conversation_loop import _is_interpreter_shutdown_error, _ra
+    from agent.conversation_loop import _is_interpreter_shutdown_error
 
     def _verdict(action: str) -> OuterErrorVerdict:
         return OuterErrorVerdict(
@@ -188,7 +189,7 @@ def handle_outer_loop_error(
                     content, effect_disposition = _unanswered_tool_result(tool_name, error_msg)
                     append_message(messages, {
                         "role": "tool",
-                        "name": tool_name,
+                        "name": tool_call_name(tc),
                         "tool_call_id": tc["id"],
                         "content": content,
                         "effect_disposition": effect_disposition,

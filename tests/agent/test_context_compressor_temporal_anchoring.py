@@ -11,7 +11,7 @@ summarizer prompt. ``test_context_compressor_summary_continuity`` already
 proves ``compress()`` routes into ``_generate_summary``.
 """
 
-from datetime import datetime, timezone, UTC
+from datetime import datetime, UTC
 from unittest.mock import MagicMock, patch
 
 import hermes_time
@@ -56,10 +56,6 @@ def _fixed_now():
     return datetime(2026, 6, 7, 12, 0, tzinfo=UTC)
 
 
-
-
-
-
 def test_clock_failure_omits_rule_but_compaction_still_runs():
     compressor = _compressor()
 
@@ -78,6 +74,7 @@ def test_clock_failure_omits_rule_but_compaction_still_runs():
     assert "TEMPORAL ANCHORING" not in prompt
     # Structured template still intact.
     assert HISTORICAL_TASK_HEADING in prompt
+
 
 
 def test_anchoring_rule_uses_date_from_hermes_time_now():

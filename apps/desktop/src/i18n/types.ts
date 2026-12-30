@@ -4190,6 +4190,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     saveScopeChanged: string
     diskChangedTitle: string
     diskChangedBody: string
+    diskChangedKeepBoth: string
+    keepBoth: string
     overwrite: string
     discardReload: string
     console: {
@@ -4235,6 +4237,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       reload: string
       address: string
       addressPlaceholder: string
+      stopLoading: string
+      searchWeb: (text: string) => string
+      recentPages: string
+      clearRecentPages: string
+      removeRecentPage: (page: string) => string
       blankPageBody: string
       finishedRestarting: (message?: string) => string
       failedRestarting: (message: string) => string
@@ -4412,6 +4419,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stillThinking: string
       reviewingToolOutput: string
       continuingWithModel: (model: string) => string
+      finishingUp: string
       resumeWhenBackgroundDone: (count: number) => string
       thinking: string
       thought: string
@@ -4642,6 +4650,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyPath: string
       failedCalls: (count: number) => string
       notRecordedCalls: (count: number) => string
+      drafting: {
+        browser: string
+        command: string
+        delegate: string
+        edit: string
+        lookup: string
+        other: string
+        page: string
+        search: string
+      }
       skillActivity: {
         loading: string
         loaded: string
