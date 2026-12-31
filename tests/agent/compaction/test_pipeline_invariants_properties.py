@@ -214,16 +214,22 @@ _PROMPT_SLACK = 1_500  # fixed scaffolding around the material: headers, pointer
 @_isolated_home
 def test_previous_summary_and_turns_share_one_input_cap(history, prev, mode):
     # The iterative update compress() runs once the transcript holds a summary: previous summary + window.
-    c = _compressor(tail_mode=mode, first=1, last=1, input_cap=_INPUT_CAP)
+    # reply: the fork's degenerate-summary gate (agent.context_compressor_failures.check_degenerate_summary)
+    # rejects a body below min(500, input//20) chars ("Summary" alone trips the floor), so the stand-in
+    # summary model must carry something the gate would accept in a real compaction.
+    c = _compressor(tail_mode=mode, first=1, last=1, input_cap=_INPUT_CAP,
+                    reply="## Goal\n" + _body("summary", 600))
     c._previous_summary = _body("previous summary", prev) if prev else None
     assert c._generate_summary(history) is not None
     assert _source_chars(c.prompts[-1]) <= _INPUT_CAP + _PROMPT_SLACK
 
 
 @SLOW
-@given(history=_history(min_rounds=3, max_rounds=6, big=False), reply_chars=st.integers(10, 200_000))
+@given(history=_history(min_rounds=3, max_rounds=6, big=False), reply_chars=st.integers(600, 200_000))
 @_isolated_home
 def test_model_written_summary_is_hard_capped(history, reply_chars):
+    # reply_chars floor 600: above the fork degenerate gate (min(500, input//20) chars), so the
+    # capped reply still lands as a committed summary instead of aborting as degenerate.
     c = _compressor(tail_mode="legacy", first=1, last=1, reply="## Goal\n" + _body("verbose summary", reply_chars))
     turns = history
     summary = c._generate_summary(turns)

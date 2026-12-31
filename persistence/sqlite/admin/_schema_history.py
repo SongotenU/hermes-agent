@@ -223,6 +223,16 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
         ('35 2026-12-26T12:00Z feat/gateway-turn-started-at', (('+', 'turn_started_at', 'last_activity_provenance'),)),
         # Durable compressor compaction count (#146153), restored when a compressor binds to a resumed session.
         ('36 2026-12-28T12:00Z fix/compression-count-durable', (('+', 'compression_count', 'compression_overload_streak'),)),
+        # Fork patch (compaction pipeline B1-B5/B9/B15): the summary metadata the fork records per
+        # compaction. Declared mid-definition in SCHEMA_SQL (right after compression_count), so a
+        # store created by the fork carries it there; a store upgraded from an older snapshot still
+        # gets it appended at the end by _reconcile_columns, which reachable_physical_layouts covers.
+        # Sequenced after upstream's 36 (the fork originally claimed 35 before upstream added its
+        # gateway-turn-started-at event, then 36 for compression-count-durable; upstream keeps its
+        # numbers and this fork event moves to 37).
+        ('37 2026-10-22T12:22Z 694446c838', (
+            ('+', 'compression_summary_meta', 'compression_count'),
+        )),
         ),
     ),
     "messages": _TableHistory(

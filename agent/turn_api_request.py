@@ -19,6 +19,7 @@ from agent.compaction.modes.prepared import has_deferred_prepared_guard, note_ma
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
 from agent.turn_surface_tools import request_tools
+from agent.request_epoch import log_request_epoch
 from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
 from utils import env_var_enabled
 
@@ -254,6 +255,11 @@ def build_api_request(
                 "prepared prompt without the MoA handshake",
                 type(agent.client).__name__,
             )
+    # Cache-debug observability: log this request's envelope epoch (change vs series vs
+    # warm) once the payload is final. Log-only; never raises.
+    log_request_epoch(
+        agent, system_message=system_message, tools_for_api=tools_for_api, api_messages=api_messages,
+    )
     return built
 
 

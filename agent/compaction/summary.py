@@ -20,6 +20,7 @@ import inspect
 import json
 import logging
 import re
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
@@ -80,6 +81,8 @@ from agent.compaction.transcript_anchors import _PRUNED_SKILL_RELOAD_NOTICE_HEAD
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
+from agent.compaction.ui.telemetry import summary_usage_dict
+from agent.context_compressor_failures import _DEGENERATE_SUMMARY_MARKER, check_degenerate_summary
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_messages_tokens_rough
@@ -308,6 +311,14 @@ _TERMINAL_SUMMARY_FAILURES = (
         "lose context: retry with /compress, or raise the summarizer's output budget.",
     ),
     (
+        "_last_summary_degenerate_failure",
+        "summary_degenerate_failure",
+        "Summary generation failed (LLM returned a degenerate summary — too short to cover the compacted "
+        "turns) — aborting compression. %d message(s) preserved unchanged; the session was NOT rotated. A "
+        "degenerate summary would silently lose context: retry with /compress, or continue the conversation "
+        "as-is.",
+    ),
+    (
         "_last_summary_empty_content_failure",
         "summary_empty_content_failure",
         "Summary generation failed (LLM returned empty content) — aborting compression. %d message(s) "
@@ -419,6 +430,7 @@ class _SummaryFailureKind:
     streaming_closed: bool
     empty_content: bool
     truncated: bool
+    degenerate: bool
     overloaded: bool
     server_error: bool
 
@@ -427,6 +439,7 @@ class _SummaryFailureKind:
         reasons = (
             (self.json_decode, "returned invalid JSON"),
             (self.truncated, "returned a truncated summary (output token cap)"),
+            (self.degenerate, "returned a degenerate summary (too short to cover the compacted turns)"),
             (self.empty_content, "returned empty content"),
             (self.overloaded, "was overloaded"),
             (self.model_not_found, "unavailable"),
@@ -465,6 +478,8 @@ def _classify_summary_failure(e: Exception, verdict: ClassifiedError) -> _Summar
             )
         ),
         truncated=isinstance(e, RuntimeError) and _TRUNCATED_SUMMARY_MARKER in err,  # health: allow HX014 -- moved verbatim from context_compressor.py
+        # Degenerate summary (cleaned output below the seed floor): same ladder as truncated.
+        degenerate=isinstance(e, RuntimeError) and _DEGENERATE_SUMMARY_MARKER in err,  # health: allow HX014 -- fork degenerate-summary class (agent.context_compressor_failures)
         overloaded=verdict.reason is FailoverReason.overloaded
         or any(marker in err for marker in ("overloaded", "at capacity", "over capacity")),  # health: allow HX014 -- moved verbatim from context_compressor.py
         server_error=verdict.reason is FailoverReason.server_error,
@@ -860,6 +875,7 @@ class SummaryGenerationMixin:
         _record_aux_compression_call: Any
         _record_summary_output: Any
         _record_compression_failure_cooldown: Any
+        _record_summary_meta: Any
         _render_tool_args_for_summary: Any
         _reset_consecutive_overload_aborts: Any
         _sample_summary_records: Any
@@ -1214,6 +1230,15 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 effective_aux_context=self.context_length if route_known and _aux_model == self.model else None,
                 phase_timings=_latency_info,
             )
+        # Capture which route answered and what it cost; ``_generate_summary`` persists it
+        # only after the acceptance gates pass (DSH summary-metadata parity).
+        self._last_summary_call_meta = {
+            "provider": _aux_route.get("provider") or self.provider or "",
+            "model": _aux_route.get("model") or self.summary_model or self.model or "",
+            "max_tokens": call_kwargs.get("max_tokens"),
+            "usage": summary_usage_dict(response),
+            "at": int(time.time()),
+        }
         if self._compression_cancelled():
             raise AuxiliaryExplicitCancellation()
         self._note_aux_route_fallback(_aux_route)
@@ -1339,6 +1364,19 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 summary = without_code_built_sections(summary)
             # Hard output cap before the deterministic sections are added (they carry their own bounds).
             summary = elide(summary, summary_output_cap(summary_budget))
+            # Degenerate-summary gate (ported from xai-org/grok-build's is_degenerate_summary; the
+            # floor scales down for small transcripts) — see agent.context_compressor_failures.
+            # Fork refit r120: opt-in via compression.degenerate_summary_gate (default off —
+            # upstream zero-mock fixtures use legitimately terse summary text).
+            try:
+                from hermes_cli.config import load_config as _load_summary_cfg
+                _degenerate_gate_on = bool(
+                    ((_load_summary_cfg() or {}).get("compression") or {}).get("degenerate_summary_gate", False)
+                )
+            except Exception:
+                _degenerate_gate_on = False
+            if _degenerate_gate_on:
+                check_degenerate_summary(summary, len(content_to_summarize))
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             # Ground the snapshot first: it replaces that whole section, so a marker deduped into it would be lost.
             summary = self._ground_historical_task_snapshot(
@@ -1353,6 +1391,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             # working marker is the ownership boundary for summary state.
             _raise_if_stale_attempt(self)
             self._record_summary_success(summary)
+            # Which route wrote this summary, and what it cost (DSH parity; best-effort).
+            self._record_summary_meta()
             return self._with_summary_prefix(summary)
         except Exception as e:  # health: allow BLE001 -- unchanged summary boundary: every failure goes to _on_summary_failure
             return self._on_summary_failure(e, turns_to_summarize, focus_topic, memory_context)
@@ -1592,12 +1632,19 @@ Write only the summary body. Do not include any preamble or prefix."""
         elif kind.truncated:
             self._consecutive_truncation_failures += 1
             _transient_cooldown = _timeout_cooldown_rung(self._consecutive_truncation_failures)
+        elif kind.degenerate:
+            self._consecutive_degenerate_failures += 1
+            _transient_cooldown = _timeout_cooldown_rung(self._consecutive_degenerate_failures)
         else:
             _transient_cooldown = 30 if (kind.json_decode or kind.streaming_closed or kind.empty_content) else 60
         err_text = ("data_policy_denied: " if verdict.reason is FailoverReason.data_policy_denied else "") + _short_error_text(e)
         self._record_compression_failure_cooldown(_transient_cooldown, err_text)
         self._last_summary_error = err_text
         self._record_terminal_summary_failure(kind, access_error)
+        # Fork: a degenerate summary (too short to cover the compacted turns) aborts like a
+        # truncated one, preserving the session; same precedence as the fork inline chain.
+        if kind.degenerate and not (kind.streaming_closed or kind.truncated):
+            self._last_summary_degenerate_failure = True
         logger.warning(
             "Failed to generate context summary: %s. Further summary attempts paused for %d seconds.", e,
             _transient_cooldown,

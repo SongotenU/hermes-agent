@@ -9,7 +9,7 @@ import sys
 def serve(owner: socket.socket) -> None:
     # The socketpair is also the lease: EOF (owner gone) and a planned retirement both end it.
     owner.sendall(b"ready:2")
-    msg, fds, _, _ = socket.recv_fds(owner, 16, 1, socket.MSG_CMSG_CLOEXEC)
+    msg, fds, _, _ = socket.recv_fds(owner, 16, 1, socket.MSG_CMSG_CLOEXEC)  # ty: ignore[missing-attribute]  # Linux-only
     if msg != b"go" or not fds:
         for fd in fds:
             os.close(fd)

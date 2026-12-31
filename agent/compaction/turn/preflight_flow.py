@@ -414,6 +414,14 @@ class IdleAdmission:
     last_compaction_tokens: int
 
 
+def _prompt_cache_never_expires(agent: Any) -> bool:
+    """Routes whose provider-side prompt cache never expires (logged-in OpenAI Codex
+    accounts served through ``codex_responses``): compacting while idle only discards a
+    warm cache, so idle compaction must not fire there (oh-my-pi ``promptCachePersistent``
+    parity)."""
+    return getattr(agent, "api_mode", None) == "codex_responses"
+
+
 def idle_compaction_admission(
     agent: Any, messages: list[Any], system_prompt: str, idle_gap: float,
 ) -> Optional[IdleAdmission]:
@@ -442,11 +450,13 @@ def idle_compaction_admission(
     last = getattr(_compressor, "last_compression_rough_tokens", 0)
     if not isinstance(last, int) or isinstance(last, bool):
         last = 0
+    _idle_cache_persistent = _prompt_cache_never_expires(agent)
     if not _tc._should_idle_compact(
         enabled=agent.compression_enabled,
         idle_after_seconds=compaction_config(agent).compression_idle_compact_after_seconds,
         idle_gap_seconds=idle_gap, tokens=tokens, floor_tokens=floor,
         cooldown_active=bool(cooldown), last_compaction_tokens=last,
+        prompt_cache_persistent=_idle_cache_persistent,
     ):
         return None
     return IdleAdmission(tokens=tokens, floor_tokens=floor, last_compaction_tokens=last)
@@ -1111,7 +1121,8 @@ def run_preflight_compression(
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
-        _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
+        _compression_deferred_result, _maybe_grow_local_window,
+        _provider_overflow_exhausted_result,
         _should_skip_model_call_for_reference_handoff,
     )
 
@@ -1861,4 +1872,15 @@ def run_preflight_gate(
         user_message=user_message, max_compression_attempts=max_compression_attempts,
         effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,
         turn_start=current_turn_user_idx if isinstance(current_turn_user_idx, int) else None,
+    )
+
+
+def _should_rearm_compression_budget(
+    compression_attempts: int, *, completed_compaction_pending: bool, prompt_tokens: int, threshold_tokens: int
+) -> bool:
+    """True once a provider proves a completed compaction worked: rough estimates cannot
+    rearm the anti-thrash budget, only the completed-compaction latch plus a positive
+    normalized prompt count below the threshold."""
+    return bool(
+        compression_attempts and completed_compaction_pending and 0 < prompt_tokens < threshold_tokens
     )

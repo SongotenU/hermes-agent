@@ -167,13 +167,18 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         logger.error("Tool call failed in %s: %s", where, exc, exc_info=True)
         result = tool_error(str(exc))
     tool_call_counter[0] += 1
-    entry = {"tool": tool_name, "duration": round(time.monotonic() - call_start, 2)}
+    entry = {"tool": tool_name, "args_preview": str(tool_args)[:80],
+             "duration": round(time.monotonic() - call_start, 2)}
     error = _result_error(result)
     if error:
         entry["error"] = error
     tool_call_log.append(entry)
     if isinstance(tool_call_log, RpcLog):
         tool_call_log.in_flight = None  # after counting: a racing reader may see both, never neither
+    # Transient surface progress for this sandbox call (no-op outside an execute_code
+    # dispatch — the emitter rides the dispatch's context, see tools/subcall_progress).
+    from tools.subcall_progress import emit_subcall
+    emit_subcall(tool_name, entry["args_preview"], entry["duration"], entry.get("error"))
     return result
 
 
